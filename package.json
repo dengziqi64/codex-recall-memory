@@ -1,0 +1,13 @@
+{
+  "name": "recall-memory",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "validate": "python -B tests/validate.py",
+    "test:worker": "node tests/worker.test.mjs",
+    "test:local": "python -B -m unittest discover -s tests -p test_local.py -v",
+    "deploy": "npx wrangler deploy",
+    "db:create": "npx wrangler d1 create recall-db",
+    "secret:put": "npx wrangler secret put MEMORY_API_KEY"
+  }
+}

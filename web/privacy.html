@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>隐私政策 · 拾忆</title>
+<style>
+:root{color-scheme:dark;font:16px/1.85 system-ui,"Microsoft YaHei",sans-serif;background:#0c1516;color:#c3d4d1}
+body{margin:auto;padding:clamp(24px,6vw,76px) 24px 60px;max-width:720px}
+a,small{color:#97e6c8}a{text-decoration-thickness:1px;text-underline-offset:5px}h1,h2{color:#eefaf4;line-height:1.4}
+h1{font-size:36px;margin:40px 0 6px}h2{font-size:20px;margin:28px 0 10px}p{margin:8px 0}header{padding-bottom:24px;border-bottom:1px solid #284340}
+strong{color:#f3d497}
+</style>
+</head>
+<body>
+<header><a href="/">拾忆 · 返回控制台</a><h1>隐私政策</h1><small>个人自托管服务 · 版本 1.0 · 2026 年 12 月 13 日</small></header>
+<main>
+<h2>谁在管理这份数据</h2>
+<p>本服务由当前域名的部署者管理，为单一所有者保存和检索长期记忆。<strong>共用密钥或共用已授权连接的人会访问同一个库。</strong>若你不认识部署者，或无法向其提出删除请求，请勿提交个人信息。</p>
+<h2>记录什么，为什么记录</h2>
+<p>本库保存主动提交的核心画像、记忆、标签、标识、置顶状态、时间及修改前的记忆版本，用于搜索、跨设备接力、恢复和备份。开场话题及搜索词仅用于匹配，不另存为记忆。系统无法自行读取你的 ChatGPT 历史或原生记忆。</p>
+<h2>存放位置与第三方</h2>
+<p>云端归档可以保存脱敏对话索引、附件以及独立加密的完整原文。附件与加密原文按密文分片存储，文字备份和开场包均不包含附件原件或加密原文。</p>
+<p>离线服务写入运行电脑的 SQLite。云端部署将数据交给 Cloudflare Workers 与 D1 处理和保存。托管服务商可能处理请求地址、网络元数据和运行日志。请勿在搜索词中填写敏感信息。归档索引文本和普通附件文件名以明文存储。使用上传时访问密钥加密的附件由浏览器解密，换密钥后下载旧附件仍需旧密钥。使用独立「原文口令」加密的完整原文采用 PBKDF2-SHA256 与 AES-256-GCM 仅在浏览器本地解密并以纯文本显示；原文口令不会上传服务器、不作为访问密钥，也不写入浏览器持久存储，退出或关闭页面即清除。</p>
+<p>通过 ChatGPT 或其他客户端调用时，客户端会收到工具返回的数据，适用其自身的数据政策。服务本身没有广告、分析追踪或出售数据的功能，也不会主动将记忆发送给模型。</p>
+<h2>认证和保留期限</h2>
+<p>控制台仅在当前页面内存中使用访问密钥。云端如启用 OAuth，授权页用临时安全 Cookie 确认操作。数据库保存授权凭据摘要、权限和过期时间，授权码 2 分钟、访问令牌 1 小时、可选续期令牌 30 天有效。过期凭据失效，后续授权或续期时清理。</p>
+<p>画像和记忆保留至所有者修改或清除。归档会隐藏记录，<strong>仍保留原文和历史版本</strong>。导出的 JSON 和 Markdown 由下载者自行保管。轮换访问密钥会使旧密钥及原有 OAuth 授权失效。</p>
+<h2>查看、更正和清除</h2>
+<p>所有者可在控制台查看、修改、归档与导出。永久清除需由部署者另外处理数据库、提供商的恢复副本及离线备份，无法撤回已传给其他客户端的副本。有关访问、纠错、删除或撤销授权的请求，请通过分享连接时的原渠道联系部署者。公开分享前请由部署者补充真实联系方式、适用条款与保留安排。</p>
+</main></body></html>

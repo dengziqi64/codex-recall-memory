@@ -1,0 +1,35 @@
+name = "recall-memory"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[vars]
+# 部署完成后如需开启 ChatGPT 网页端 OAuth MCP，把下方改为你自己的 Worker 地址并取消注释
+# OAUTH_ORIGIN = "https://recall-memory.<your-subdomain>.workers.dev"
+ALLOWED_ORIGINS = "null,file://"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "recall-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[[rules]]
+type = "Text"
+globs = ["**/*.html", "schema.sql", "**/*.sql", "**/*.webmanifest", "**/*.svg"]
+fallthrough = true
+
+[[rules]]
+type = "Data"
+globs = ["**/*.png"]
+fallthrough = true
+
+# 可选：如需保存加密图片/附件与完整加密原文，先运行 npx wrangler d1 create recall-media-0
+# 再取消下方注释并填入你自己的 database_id（后续可按需扩展 MEDIA1、MEDIA2）
+# [[d1_databases]]
+# binding = "MEDIA0"
+# database_name = "recall-media-0"
+# database_id = "REPLACE_WITH_YOUR_MEDIA0_D1_ID"

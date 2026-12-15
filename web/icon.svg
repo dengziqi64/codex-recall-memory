@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">拾忆</title>
+  <defs>
+    <linearGradient id="night" x2="0.85" y2="1">
+      <stop stop-color="#183938"/>
+      <stop offset="1" stop-color="#0c1216"/>
+    </linearGradient>
+    <linearGradient id="jade" x2="0.6" y2="1">
+      <stop stop-color="#b8ffe5"/>
+      <stop offset="1" stop-color="#71dfbf"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#night)"/>
+  <g transform="translate(91 96) scale(8)">
+    <path fill="url(#jade)" d="M4 9a5 5 0 0 1 5-5h15v7H11v18h13v7H9a5 5 0 0 1-5-5Z"/>
+    <path fill="#4eab94" d="M15 15h16a5 5 0 0 1 5 5v11a5 5 0 0 1-5 5h-3V22H15Z"/>
+    <path fill="#ffd792" d="M32 1q0 6 6 6-6 0-6 6 0-6-6-6 6 0 6-6Z"/>
+  </g>
+</svg>

@@ -1,0 +1,11 @@
+private/
+.dev.vars*
+.env*
+.wrangler/
+node_modules/
+__pycache__/
+*.pyc
+*.sqlite*
+.verify/
+.recall-check-*/
+.recall-test-*/
