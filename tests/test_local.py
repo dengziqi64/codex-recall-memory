@@ -710,6 +710,107 @@ class LocalTests(unittest.TestCase):
         source.write_text("英语 复盘 自测 仅测试单项匹配", encoding="utf-8")
         self.assertEqual([m["key"] for m in local.sanitize(source)["memories"]], ["study-goal"])
 
+    def test_pinned_server_pagination_and_mcp_contract(self):
+        rows = [
+            {
+                "id": f"pin-{i:04d}",
+                "title": "置顶关键词标题" if i == 0 else f"样例 {i}",
+                "content": "置顶专属内容" if i == 0 else f"常规正文 {i}",
+                "tags": ["置顶组" if i < 37 else "普通组"],
+                "pinned": i < 37,
+                "updated_at": f"2026-12-10T08:{i // 60:02d}:{i % 60:02d}.000Z",
+            }
+            for i in range(1001)
+        ]
+        rows.append({
+            "id": "pin-arch",
+            "title": "归档置顶",
+            "content": "已归档的置顶记录",
+            "pinned": True,
+            "updated_at": "2026-12-10T09:00:00.000Z",
+            "deleted_at": "2026-12-10T09:00:00.000Z",
+        })
+        self.request("/api/import", {"memories": rows})
+        self.request("/api/memories?pinned=invalid", status=400)
+        page1 = self.request("/api/memories?pinned=1&limit=30&offset=0")
+        page2 = self.request("/api/memories?pinned=1&limit=30&offset=30")
+        self.assertEqual(page1["total"], 37)
+        self.assertEqual(len(page1["items"]), 30)
+        self.assertEqual(page2["total"], 37)
+        self.assertEqual(len(page2["items"]), 7)
+        self.assertTrue(all(item["pinned"] and item["deleted_at"] is None for item in page1["items"] + page2["items"]))
+        self.assertEqual(self.request("/api/memories?pinned=1&" + urlencode({"q": "置顶专属内容"}))["total"], 1)
+        self.assertEqual(self.request("/api/memories?pinned=0")["total"], 1001)
+        self.assertEqual(self.request("/api/memories?pinned=1&archived=1")["total"], 1)
+        mcp_err = self.request("/mcp", {
+            "jsonrpc": "2.0", "id": 99, "method": "tools/call",
+            "params": {"name": "searchMemories", "arguments": {"pinned": True}},
+        })
+        self.assertEqual(mcp_err["error"]["code"], -32602)
+
+    def test_console_list_includes_regular_attachments_hides_originals_and_keeps_mcp_contract(self):
+        active_item = self.save("普通内容")
+        archived_item = self.save("归档普通内容")
+        self.request("/api/memories/" + archived_item["id"], method="DELETE")
+        with closing(sqlite3.connect(self.server.database)) as db, db:
+            for item_id in (active_item["id"], archived_item["id"]):
+                for name in ("文档.pdf", ".recall-original-private"):
+                    db.execute(
+                        "INSERT INTO archive_attachments VALUES(?,?,?,?,?,?,?)",
+                        (item_id, "0" * 64, 0, name, name, 1, 1),
+                    )
+        active_res = self.request("/api/memories?" + urlencode({"q": "文档"}))
+        self.assertEqual(active_res["total"], 1)
+        self.assertEqual(active_res["items"][0]["id"], active_item["id"])
+        self.assertEqual(
+            [a["name"] for a in active_res["items"][0].get("attachments", [])],
+            ["文档.pdf"],
+        )
+        self.assertEqual(self.request("/api/memories?" + urlencode({"q": "private"}))["total"], 0)
+
+        arch_res = self.request("/api/memories?" + urlencode({"archived": "1", "q": "文档"}))
+        self.assertEqual(arch_res["total"], 1)
+        self.assertEqual(arch_res["items"][0]["id"], archived_item["id"])
+        self.assertEqual(
+            [a["name"] for a in arch_res["items"][0].get("attachments", [])],
+            ["文档.pdf"],
+        )
+        self.assertEqual(self.request("/api/memories?" + urlencode({"archived": "1", "q": "private"}))["total"], 0)
+
+        mcp_res = self.request("/mcp", {
+            "jsonrpc": "2.0", "id": 100, "method": "tools/call",
+            "params": {"name": "searchMemories", "arguments": {"q": "文档"}},
+        })
+        structured = mcp_res["result"]["structuredContent"]
+        self.assertEqual(structured["total"], 1)
+        self.assertNotIn("attachments", structured["items"][0])
+
+        with closing(sqlite3.connect(self.server.database)) as db, db:
+            db.execute("DROP TABLE archive_attachments")
+        legacy_res = self.request("/api/memories?" + urlencode({"q": "普通"}))
+        self.assertEqual(legacy_res["total"], 1)
+        self.assertNotIn("attachments", legacy_res["items"][0])
+
+    def test_local_attachments_marked_index_only_without_media_route(self):
+        active_item = self.save("本机索引活跃正文")
+        archived_item = self.save("本机索引归档正文")
+        self.request("/api/memories/" + archived_item["id"], method="DELETE")
+        with closing(sqlite3.connect(self.server.database)) as db, db:
+            for item_id in (active_item["id"], archived_item["id"]):
+                for name in ("文档.pdf", ".recall-original-private"):
+                    db.execute(
+                        "INSERT INTO archive_attachments VALUES(?,?,?,?,?,?,?)",
+                        (item_id, "0" * 64, 0, name, name, 1, 1),
+                    )
+        for params in ({"q": "文档"}, {"archived": "1", "q": "文档"}):
+            res = self.request("/api/memories?" + urlencode(params))
+            self.assertEqual(res["total"], 1)
+            files = res["items"][0].get("attachments", [])
+            self.assertEqual(len(files), 1)
+            self.assertEqual(files[0]["name"], "文档.pdf")
+            self.assertIs(files[0].get("downloadable"), False)
+        self.request("/api/media/0/" + ("0" * 64) + "/0", status=404)
+
 
 if __name__ == "__main__":
     unittest.main()

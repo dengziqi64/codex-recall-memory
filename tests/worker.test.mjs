@@ -576,36 +576,75 @@ test('A conflicting branch in current or historical data rejects the whole backu
 // Minimal DOM for running the actual inline scripts. Requests always go to this test's Worker.
 function pageScript(file,server) {
   const html = readFileSync(new URL('../'+file,import.meta.url),'utf8');
-  const ids = Object.create(null), events = {}, requests = [], copied = [];
+  const ids = Object.create(null), events = {}, requests = [], copied = [], downloads = [];
   class Element {
     constructor(tag) {
       this.tagName = tag.toUpperCase();
       this.children = [];
+      this.parentNode = null;
       this.dataset = {};
-      this.className = this.value = this.text = '';
+      this.attrs = {};
+      this.className = this._value = this.text = '';
       this.checked = this.disabled = this.open = false;
-      this.classList = {contains:name=>this.className.split(' ').includes(name),toggle:()=>false};
+      this.files = [];
+      this.classList = {
+        contains: name => this.className.split(/\s+/).filter(Boolean).includes(name),
+        toggle: (name, force) => {
+          const list = new Set(this.className.split(/\s+/).filter(Boolean));
+          const add = force === undefined ? !list.has(name) : !!force;
+          if (add) list.add(name); else list.delete(name);
+          this.className = [...list].join(' ');
+          return add;
+        }
+      };
     }
     set id(id) { ids[id] = this; }
+    set value(v) {
+      this._value = String(v);
+      if (this.tagName === 'INPUT' && this._value === '') this.files = [];
+    }
+    get value() { return this._value; }
     set textContent(value) { this.text = String(value); this.children = []; }
     get textContent() { return this.text+this.children.map(e=>e.textContent??e).join(''); }
     get childElementCount() { return this.children.filter(e=>e instanceof Element).length; }
-    append(...args) { this.children.push(...args); }
+    append(...args) {
+      for (const arg of args) {
+        if (arg instanceof Element) {
+          if (arg.parentNode) arg.parentNode.children = arg.parentNode.children.filter(c=>c!==arg);
+          arg.parentNode = this;
+        }
+        this.children.push(arg);
+      }
+    }
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter(c=>c!==this);
+        this.parentNode = null;
+      }
+    }
+    contains(el) { return el === this || this.children.some(c=>c instanceof Element && c.contains(el)); }
     replaceChildren(...args) { this.textContent=''; this.append(...args); }
     addEventListener(event,handler) { this['on'+event]=handler; }
     click() { if (!this.disabled) return this.onclick?.(); }
     showModal() { this.open=true; }
     close() { if (this.open) { this.open=false; this.onclose?.(); } }
-    focus() {} select() {} setAttribute() {} removeAttribute() {} reset() {} scrollIntoView() {}
+    setAttribute(k,v) { this.attrs[k]=String(v); }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    focus() {} select() {} reset() {} scrollIntoView() {}
   }
   for (const [,tag,id] of html.matchAll(/<(\w+)[^<>]*?\sid="([^"]+)"/g)) ids[id]=new Element(tag);
+  for (const [,id,type] of html.matchAll(/<input\b[^<>]*?\sid="([^"]+)"[^<>]*?\stype="([^"]+)"/g)) if (ids[id]) ids[id].type = type;
+  for (const [,type,id] of html.matchAll(/<input\b[^<>]*?\stype="([^"]+)"[^<>]*?\sid="([^"]+)"/g)) if (ids[id]) ids[id].type = type;
   const dataButtons = {};
   for (const [,key,val] of html.matchAll(/\bdata-(view|copy|open)="([^"]+)"/g)) {
     const button = new Element('button');
     button.dataset[key]=val;
     (dataButtons[key]??={})[val]=button;
   }
+  const body = new Element('body');
   const document = {
+    body,
     addEventListener(name, handler) { events[name] = handler; },
     documentElement:new Element('html'),createTextNode:text=>text,
     getElementById:id=>ids[id],createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),
@@ -618,10 +657,14 @@ function pageScript(file,server) {
       return Object.values(dataButtons[key]||{});
     }
   };
-  const window = {addEventListener:(name,cb)=>{events[name]=cb;},confirm:()=>true,scrollTo(){}};
+  const MockURL = class extends URL {
+    static createObjectURL(blob) { downloads.push(blob); return 'blob:mock-' + downloads.length; }
+    static revokeObjectURL() {}
+  };
+  const window = {addEventListener:(name,cb)=>{events[name]=cb;},confirm:()=>true,scrollY:0,scrollTo(_,y){this.scrollY=y;}};
   const context = {
     document,window,location:new URL(base),navigator:{clipboard:{writeText:async text=>{copied.push(text);}}},
-    confirm:window.confirm,crypto,Blob,TextEncoder,TextDecoder,URL,URLSearchParams,AbortController,clearTimeout,
+    confirm:window.confirm,crypto,Blob,TextEncoder,TextDecoder,URL:MockURL,URLSearchParams,AbortController,clearTimeout,
     setTimeout:(fn,ms)=>setTimeout(fn,ms).unref(),
     async fetch(path,options) {
       const url = new URL(path,base);
@@ -644,7 +687,7 @@ function pageScript(file,server) {
     })();`);
   }
   runInNewContext(script,context,{filename:file});
-  return {ids,events,context,requests,copied,...dataButtons};
+  return {ids,events,context,requests,copied,downloads,...dataButtons};
 }
 async function until(predicate) {
   const deadline = Date.now()+8000;
@@ -1500,4 +1543,1050 @@ test('Optional sites do not block a generic handoff receipt', async () => {
   await server.ok('/api/memories','POST',{key:'codex-toolkit-restoration',content:'https://example.github.io/project/'});
   ids.refreshTransfer.click();
   await until(()=>ids.inventory.textContent.includes('已收录 1 个网站入口'));
+});
+
+test('Handoff export verifies digest before copy/download, blocks stale snapshots and preserves relay draft', async () => {
+  const server = service();
+  const {ok} = server;
+  await ok('/api/profile','PUT',{content:'合成核心画像'});
+  const skill = '---\nname: recall-account-handoff\ndescription: demo\n---\n\n# Demo\n';
+  await ok('/api/memories','POST',{key:'recall-account-handoff-v1',title:'换号技能',content:skill,pinned:true});
+  const target = (await ok('/api/memories','POST',{key:'item-a',title:'条目甲',content:'版本 A 正文',tags:['阅读']})).memory;
+  const {ids,view,copied,downloads,context} = await loggedConsole(server);
+  view.relay.click();
+  await until(()=>ids.openingPack.value);
+  ids.openingPack.value = '手动修改的接力草稿';
+  ids.openingPack.oninput();
+  view.active.click();
+  await until(()=>ids.total.textContent==='2 条');
+  ids.quickTransfer.click();
+  await until(()=>ids.transferConfirmDialog.open);
+  assert.match(ids.transferConfirmSummary.textContent,/全部 2 条活跃记忆/);
+  assert.match(ids.transferLead.textContent,/明文 · 核心画像 \+ 全部 2 条活跃记忆/);
+  ids.cancelTransferConfirm.click();
+  assert.equal(ids.transferConfirmDialog.open,false);
+  ids.seePack.click();
+  const previewA = ids.packText.value;
+  const digestA = previewA.match(/<!-- recall-pack-v1 ([a-f0-9]{64}) -->/)[1];
+  ids.auditInput.value = JSON.stringify({pack:digestA,active:2,profile:'ok',skill:'ok',recall:'ok',github:'ok',localSkills:'ok',sites:[]});
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'vaultDone');
+  const receiptBefore = ids.auditResult.textContent;
+  await ids.copyPack.click();
+  assert.equal(copied.at(-1),previewA);
+  assert.equal(ids.auditResult.textContent,receiptBefore);
+  await ok('/api/memories','POST',{id:target.id,content:'版本 B 正文',expected_updated_at:target.updated_at});
+  const copiedCount = copied.length;
+  await ids.copyPack.click();
+  assert.equal(copied.length,copiedCount);
+  assert.match(ids.transferError.textContent,/预览后记忆有更新，请核对新版再继续/);
+  assert.ok(ids.packText.value.includes('版本 B 正文'));
+  assert.match(ids.auditResult.textContent,/已失效/);
+  const previewB = ids.packText.value;
+  await ids.copyPack.click();
+  assert.equal(copied.at(-1),previewB);
+  await ids.downloadPack.click();
+  assert.equal(await downloads.at(-1).text(),previewB);
+  const extra = (await ok('/api/memories','POST',{key:'item-extra',content:'新增条目'})).memory;
+  const dlBefore = downloads.length;
+  await ids.downloadPack.click();
+  assert.equal(downloads.length,dlBefore);
+  assert.match(ids.transferError.textContent,/预览后记忆有更新/);
+  assert.match(ids.transferLead.textContent,/全部 3 条活跃记忆/);
+  await ok('/api/memories/'+extra.id,'DELETE');
+  const copyBeforeArchive = copied.length;
+  await ids.copyPack.click();
+  assert.equal(copied.length,copyBeforeArchive);
+  assert.match(ids.transferError.textContent,/预览后记忆有更新/);
+  const previewKeep = ids.packText.value;
+  const realFetch = context.fetch;
+  context.fetch = async (p,o) => p.includes('/api/handoff') ? Promise.reject(new TypeError('offline')) : realFetch(p,o);
+  const dlFailBefore = downloads.length;
+  await ids.downloadPack.click();
+  assert.equal(downloads.length,dlFailBefore);
+  assert.equal(ids.packText.value,previewKeep);
+  assert.equal(ids.retryTransfer.hidden,false);
+  context.fetch = realFetch;
+  const gate = Promise.withResolvers();
+  context.fetch = async (p,o) => p.includes('/api/handoff') ? gate.promise : realFetch(p,o);
+  const inflight = ids.copyPack.click();
+  ids.copyPack.click();
+  ids.lockScreen.click();
+  gate.resolve(Response.json(await ok('/api/handoff')));
+  await inflight;
+  assert.equal(ids.packText.value,'');
+  assert.equal(ids.desk.hidden,true);
+  context.fetch = realFetch;
+  ids.token.value = master;
+  await ids.login.onsubmit({preventDefault(){}});
+  await until(()=>ids.total.textContent==='2 条');
+  view.relay.click();
+  await until(()=>ids.openingPack.value);
+  ids.openingPack.value = '保留的手改开场包';
+  ids.openingPack.oninput();
+  view.transfer.click();
+  await until(()=>ids.packText.value);
+  ids.gotoRelay.click();
+  assert.equal(ids.openingPack.value,'保留的手改开场包');
+  await ids.copyOpeningEdited.click();
+  assert.equal(copied.at(-1),'保留的手改开场包');
+});
+
+test('Offline vault recovery auto-locks on 15m idle or 5m hidden, warns at 60s and tracks exact backup verification', async () => {
+  const server = service({MEDIA0:new Binding()});
+  const {ok} = server;
+  await ok('/api/profile','PUT',{content:'离线测试画像'});
+  const rec = (await ok('/api/memories','POST',{title:'备份样例',content:'离线可见正文',tags:['阅读']})).memory;
+  const rawFile = new TextEncoder().encode('synthetic-attachment-bytes');
+  const fileHash = createHash('sha256').update(rawFile).digest('hex');
+  await ok('/api/media/0/'+fileHash+'/0','PUT',rawFile);
+  await ok('/api/attachments/'+rec.id,'POST',{sha256:fileHash,shard:0,name:'note.txt',parts:1,size:rawFile.length});
+
+  const {ids,downloads} = await loggedConsole(server);
+  ids.createVault.click();
+  ids.vaultPass.value = 'backup-pass-12345';
+  ids.vaultPassAgain.value = 'backup-pass-12345';
+  await ids.vaultForm.onsubmit({preventDefault(){}});
+  assert.match(ids.backupStatus.textContent,/已生成/);
+  assert.ok(!ids.backupStatus.textContent.includes('已回读核验'));
+  const backupBlob = downloads.at(-1);
+  assert.ok(backupBlob.size > 40);
+
+  ids.createVault.click();
+  ids.vaultPass.value = 'other-pass-67890';
+  ids.vaultPassAgain.value = 'other-pass-67890';
+  await ids.vaultForm.onsubmit({preventDefault(){}});
+  const secondBlob = downloads.at(-1);
+
+  ids.inspectVault.click();
+  ids.backupInput.files = [backupBlob];
+  ids.vaultPass.value = 'backup-pass-12345';
+  await ids.vaultForm.onsubmit({preventDefault(){}});
+  assert.match(ids.vaultDone.textContent,/本地恢复完成/);
+  assert.ok(!ids.backupStatus.textContent.includes('已回读核验'));
+
+  ids.inspectVault.click();
+  ids.backupInput.files = [secondBlob];
+  ids.vaultPass.value = 'other-pass-67890';
+  ids.vaultTextOnly.checked = true;
+  await ids.vaultForm.onsubmit({preventDefault(){}});
+  assert.match(ids.vaultDone.textContent,/附件尚未核验/);
+  assert.equal(ids.recoverMedia.disabled,true);
+  assert.ok(!ids.backupStatus.textContent.includes('已回读核验'));
+  await ids.verifyVaultFiles.click();
+  assert.match(ids.vaultDone.textContent,/本地恢复完成/);
+  assert.match(ids.backupStatus.textContent,/已回读核验/);
+
+  ids.lockScreen.click();
+  assert.equal(ids.backupStatus.textContent,'本页尚未导出 .rclbak');
+
+  const offline = pageScript('web/console.html',server);
+  let now = 2000000, idleHandle = null;
+  offline.context.Date = class extends Date { static now() { return now; } };
+  const origSetTimeout = offline.context.setTimeout;
+  offline.context.setTimeout = (fn,ms) => (ms >= 1000 && ms !== 30000 && ms !== 3600 && ms !== 7500)
+    ? (idleHandle = {fn,ms}) : origSetTimeout(fn,ms);
+  offline.context.clearTimeout = h => { if (h === idleHandle) idleHandle = null; else clearTimeout(h); };
+
+  offline.ids.offlineVault.click();
+  assert.equal(offline.ids.vaultDialog.open,true);
+  assert.equal(idleHandle.ms,840000);
+
+  offline.ids.backupInput.files = [secondBlob];
+  offline.ids.vaultPass.value = 'wrong-passphrase-999';
+  await offline.ids.vaultForm.onsubmit({preventDefault(){}});
+  assert.match(offline.ids.vaultError.textContent,/备份口令不正确/);
+
+  offline.ids.backupInput.files = [secondBlob.slice(0, secondBlob.size - 10)];
+  offline.ids.vaultPass.value = 'other-pass-67890';
+  await offline.ids.vaultForm.onsubmit({preventDefault(){}});
+  assert.match(offline.ids.vaultError.textContent,/长度异常|不完整|损坏/);
+
+  offline.ids.backupInput.files = [secondBlob];
+  offline.ids.vaultPass.value = 'other-pass-67890';
+  offline.ids.vaultTextOnly.checked = false;
+  await offline.ids.vaultForm.onsubmit({preventDefault(){}});
+  offline.ids.restoreBrowse.open = true;
+  offline.ids.restoreBrowse.ontoggle();
+  assert.match(offline.ids.restoreText.textContent,/离线测试画像/);
+
+  now += 14 * 60 * 1000;
+  idleHandle.fn();
+  assert.equal(offline.ids.idleWarning.hidden,false);
+  assert.equal(offline.ids.idleWarning.parentNode,offline.ids.vaultDialog);
+  assert.match(offline.ids.idleWarningText.textContent,/60 秒/);
+  offline.ids.extendSession.click();
+  assert.equal(offline.ids.idleWarning.hidden,true);
+  assert.equal(idleHandle.ms,840000);
+
+  now += 15 * 60 * 1000;
+  idleHandle.fn();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  assert.equal(offline.ids.restoreText.textContent,'');
+  assert.equal(offline.ids.vaultPass.value,'');
+  assert.equal(idleHandle,null);
+  assert.match(offline.ids.loginError.textContent,/15 分钟/);
+
+  offline.ids.offlineVault.click();
+  offline.ids.backupInput.files = [secondBlob];
+  offline.ids.vaultPass.value = 'other-pass-67890';
+  await offline.ids.vaultForm.onsubmit({preventDefault(){}});
+  offline.context.document.hidden = true;
+  offline.events.visibilitychange();
+  now += 5 * 60 * 1000 + 1;
+  offline.context.document.hidden = false;
+  offline.events.visibilitychange();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  assert.equal(idleHandle,null);
+  assert.match(offline.ids.loginError.textContent,/后台超过 5 分钟/);
+
+  offline.ids.offlineVault.click();
+  assert.ok(idleHandle);
+  offline.ids.closeVault.click();
+  assert.equal(idleHandle,null);
+});
+
+test('Server-side pinned pagination uses one request per page for 1,001 records, cancels rapid search and keeps legacy fallback', async () => {
+  const server = service();
+  const {call,ok} = server;
+  const rows = Array.from({length:1001},(_,i)=>({
+    id:'pin-item-'+String(i).padStart(4,'0'),
+    title:i===0 ? '置顶关键词样例' : '条目 '+i,
+    content:i===0 ? '置顶专属检索词' : '常规正文 '+i,
+    tags:[i<37 ? '置顶组' : '普通组'],
+    pinned:i<37,
+    updated_at:'2026-12-10T08:'+String(Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.000Z'
+  }));
+  await ok('/api/import','POST',{memories:rows});
+  assert.equal((await call('/api/memories?pinned=bad')).status,400);
+  const p1 = await ok('/api/memories?pinned=1&limit=30&offset=0');
+  const p2 = await ok('/api/memories?pinned=1&limit=30&offset=30');
+  assert.equal(p1.total,37);
+  assert.equal(p1.items.length,30);
+  assert.equal(p2.total,37);
+  assert.equal(p2.items.length,7);
+  assert.ok([...p1.items,...p2.items].every(r=>r.pinned));
+  const mcpRes = await ok('/mcp','POST',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'searchMemories',arguments:{pinned:true}}});
+  assert.equal(mcpRes.error.code,-32602);
+
+  const {ids,requests,context} = await loggedConsole(server);
+  const memReqs = () => requests.filter(r=>r.url.pathname==='/api/memories');
+  const beforeP1 = memReqs().length;
+  ids.pinsOnly.click();
+  await until(()=>ids.total.textContent==='37 条');
+  assert.equal(memReqs().length - beforeP1,1);
+  assert.equal(memReqs().at(-1).url.searchParams.get('pinned'),'1');
+  assert.equal(ids.records.children.length,30);
+
+  const beforeP2 = memReqs().length;
+  ids.next.click();
+  await until(()=>ids.pageInfo.textContent==='第 2 / 2 页');
+  assert.equal(memReqs().length - beforeP2,1);
+  assert.equal(ids.records.children.length,7);
+
+  ids.query.value = '置顶专属检索词';
+  ids.search.onsubmit({preventDefault(){}});
+  await until(()=>ids.total.textContent==='1 条');
+  assert.equal(memReqs().at(-1).url.searchParams.get('pinned'),'1');
+
+  button(ids.records,'取消置顶').click();
+  await until(()=>ids.total.textContent==='0 条');
+  assert.match(ids.records.textContent,/没有匹配的置顶记忆/);
+
+  ids.query.value = '';
+  ids.pinsOnly.click();
+  await until(()=>ids.total.textContent==='1001 条');
+  const realFetch = context.fetch;
+  let abortedFirstList = false, writeAborted = false;
+  const firstListGate = Promise.withResolvers(), writeGate = Promise.withResolvers();
+  let listHits = 0;
+  context.fetch = async (p,o) => {
+    if (p.includes('/api/memories') && o.method==='GET') {
+      if (++listHits === 1) {
+        o.signal.addEventListener('abort',()=>{ abortedFirstList = true; firstListGate.reject(new Error('aborted')); });
+        return firstListGate.promise;
+      }
+      return realFetch(p,o);
+    }
+    if (p.includes('/api/memories') && o.method==='POST') {
+      o.signal.addEventListener('abort',()=>{ writeAborted = true; });
+      return writeGate.promise;
+    }
+    return realFetch(p,o);
+  };
+  ids.query.value = '第一次输入';
+  ids.search.onsubmit({preventDefault(){}});
+  ids.query.value = '第二次输入';
+  ids.search.onsubmit({preventDefault(){}});
+  await until(()=>abortedFirstList);
+  assert.equal(abortedFirstList,true);
+  assert.equal(writeAborted,false);
+  context.fetch = realFetch;
+
+  const legacyServer = service();
+  await legacyServer.ok('/api/memories','POST',{title:'置顶项',content:'P',pinned:true});
+  await legacyServer.ok('/api/memories','POST',{title:'普通项',content:'N',pinned:false});
+  const legacy = await loggedConsole(legacyServer);
+  const lf = legacy.context.fetch;
+  legacy.context.fetch = (p,o) => lf(p.replace(/&?pinned=1/g,''),o);
+  legacy.ids.pinsOnly.click();
+  await until(()=>legacy.ids.total.textContent==='1 条');
+  assert.match(legacy.ids.records.textContent,/置顶项/);
+  assert.doesNotMatch(legacy.ids.records.textContent,/普通项/);
+});
+
+test('Search renders deep context snippet, NFKC-mapped highlights, match sources and per-view session memory', async () => {
+  const server = service({MEDIA0:new Binding()});
+  const {ok} = server;
+  const longBody = Array.from({length:35},(_,i)=> i===30
+    ? '第31行：深层定位锚点-Alpha42 🚀 ＰＹＴＨＯＮ ﬁle [a.*] <b>原样</b>'
+    : '第'+(i+1)+'行：常规铺垫正文内容。').join('\n');
+  await ok('/api/memories','POST',{title:'深层命中卡',content:longBody,tags:['阅读']});
+  await ok('/api/memories','POST',{title:'普通标题',content:'无关键词正文',tags:['专属标签词']});
+  const archRec = (await ok('/api/memories','POST',{title:'归档文档卡',content:'普通归档正文',tags:['归档测试']})).memory;
+  await ok('/api/memories/'+archRec.id,'DELETE');
+  const fileBytes = Buffer.from('x');
+  const fh = createHash('sha256').update(fileBytes).digest('hex');
+  await ok('/api/media/0/'+fh+'/0','PUT',fileBytes);
+  await ok('/api/attachments/'+archRec.id,'POST',{sha256:fh,shard:0,name:'旅行清单附件.pdf',parts:1,size:1});
+
+  const {ids,view,copied} = await loggedConsole(server);
+  ids.query.value = 'python';
+  ids.search.onsubmit({preventDefault(){}});
+  await until(()=>ids.total.textContent==='1 条');
+  const bodyEl = elements(ids.records).find(e=>e.className.includes('bodyCopy'));
+  assert.ok(bodyEl.textContent.startsWith('…'));
+  assert.ok(bodyEl.textContent.includes('ＰＹＴＨＯＮ'));
+  assert.deepEqual(elements(bodyEl).filter(e=>e.tagName==='MARK').map(e=>e.textContent),['ＰＹＴＨＯＮ']);
+  button(ids.records,'展开全文').click();
+  assert.ok(bodyEl.textContent.startsWith('第1行'));
+  await button(ids.records,'复制').click();
+  assert.equal(copied.at(-1),longBody);
+
+  ids.query.value = 'fi [a.*] <b>原样</b>';
+  ids.search.onsubmit({preventDefault(){}});
+  await until(()=>ids.total.textContent==='1 条');
+  const marks = elements(ids.records).filter(e=>e.tagName==='MARK').map(e=>e.textContent);
+  assert.ok(marks.includes('ﬁ'));
+  assert.ok(marks.includes('[a.*]'));
+  assert.ok(marks.includes('<b>原样</b>'));
+  assert.ok(!elements(ids.records).some(e=>e.tagName==='B'));
+
+  ids.query.value = '专属标签词';
+  ids.search.onsubmit({preventDefault(){}});
+  await until(()=>ids.total.textContent==='1 条');
+  assert.match(ids.records.textContent,/命中标签：专属标签词/);
+
+  ids.pinsOnly.click();
+  await until(()=>ids.total.textContent==='0 条');
+  view.profile.click();
+  await until(()=>!ids.profileForm.hidden);
+  view.active.click();
+  await until(()=>ids.total.textContent==='0 条');
+  assert.equal(ids.query.value,'专属标签词');
+  assert.equal(ids.pinsOnly.getAttribute('aria-pressed'),'true');
+
+  view.archived.click();
+  await until(()=>ids.total.textContent==='1 条');
+  ids.query.value = '旅行清单附件';
+  ids.search.onsubmit({preventDefault(){}});
+  await until(()=>ids.total.textContent==='1 条');
+  assert.match(ids.records.textContent,/命中附件：旅行清单附件\.pdf/);
+
+  view.active.click();
+  await until(()=>ids.query.value==='专属标签词');
+  ids.lockScreen.click();
+  ids.token.value = master;
+  await ids.login.onsubmit({preventDefault(){}});
+  await until(()=>ids.total.textContent==='2 条');
+  assert.equal(ids.query.value,'');
+  assert.equal(ids.pinsOnly.getAttribute('aria-pressed'),'false');
+});
+
+test('Read-only checkService and verifyFile use temporary snapshots without silently replacing previewed handoff pack', async () => {
+  const server = service();
+  const {ok} = server;
+  await ok('/api/profile','PUT',{content:'返修一测试画像'});
+  const skill = '---\nname: recall-account-handoff\ndescription: demo\n---\n\n# Demo\n';
+  await ok('/api/memories','POST',{key:'recall-account-handoff-v1',title:'换号技能',content:skill,pinned:true});
+  const target = (await ok('/api/memories','POST',{key:'item-r1',title:'变更样例',content:'正文版本 A',tags:['阅读']})).memory;
+  const {ids,view,copied,downloads,context} = await loggedConsole(server);
+  view.transfer.click();
+  await until(()=>ids.packText.value.includes('正文版本 A'));
+  ids.seePack.click();
+  const packA = ids.packText.value;
+  const digestA = packA.match(/<!-- recall-pack-v1 ([a-f0-9]{64}) -->/)[1];
+  ids.hidePack.click();
+  ids.auditInput.value = JSON.stringify({pack:digestA,active:2,profile:'ok',skill:'ok',recall:'ok',github:'ok',localSkills:'ok',sites:[]});
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'vaultDone');
+  await ids.downloadPack.click();
+  const fileA = downloads.at(-1);
+
+  // Branch 1: Direct export blocked on A->B mutation
+  const revB = (await ok('/api/memories','POST',{id:target.id,content:'正文版本 B',expected_updated_at:target.updated_at})).memory;
+  const c0 = copied.length, d0 = downloads.length;
+  await ids.copyPack.click();
+  assert.equal(copied.length,c0);
+  assert.equal(downloads.length,d0);
+  assert.match(ids.transferError.textContent,/更新|核对/);
+  assert.equal(ids.packPreview.hidden,false);
+  assert.ok(ids.packText.value.includes('正文版本 B'));
+  assert.match(ids.auditResult.textContent,/已失效/);
+  const packB = ids.packText.value;
+  await ids.copyPack.click();
+  assert.equal(copied.at(-1),packB);
+  await ids.downloadPack.click();
+  assert.equal(await downloads.at(-1).text(),packB);
+
+  // Branch 2: checkService must NOT silently replace previewed B with C
+  const digestB = packB.match(/<!-- recall-pack-v1 ([a-f0-9]{64}) -->/)[1];
+  ids.hidePack.click();
+  ids.auditInput.value = JSON.stringify({pack:digestB,active:2,profile:'ok',skill:'ok',recall:'ok',github:'ok',localSkills:'ok',sites:[]});
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'vaultDone');
+  const revC = (await ok('/api/memories','POST',{id:target.id,content:'正文版本 C',expected_updated_at:revB.updated_at})).memory;
+  await ids.checkService.click();
+  assert.equal(ids.packText.value,packB);
+  assert.match(ids.auditResult.textContent,/已失效/);
+  assert.match(ids.serviceStatus.textContent + ' ' + ids.transferError.textContent,/更新|不同|核对/);
+  const c1 = copied.length, d1 = downloads.length;
+  await ids.copyPack.click();
+  assert.equal(copied.length,c1);
+  assert.equal(downloads.length,d1);
+  assert.equal(ids.packPreview.hidden,false);
+  assert.ok(ids.packText.value.includes('正文版本 C'));
+  const packC = ids.packText.value;
+  await ids.copyPack.click();
+  assert.equal(copied.at(-1),packC);
+  await ids.downloadPack.click();
+  assert.equal(await downloads.at(-1).text(),packC);
+
+  // Branch 3: verifyFile must NOT silently replace previewed C with D
+  const digestC = packC.match(/<!-- recall-pack-v1 ([a-f0-9]{64}) -->/)[1];
+  ids.hidePack.click();
+  ids.auditInput.value = JSON.stringify({pack:digestC,active:2,profile:'ok',skill:'ok',recall:'ok',github:'ok',localSkills:'ok',sites:[]});
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'vaultDone');
+  await ok('/api/memories','POST',{id:target.id,content:'正文版本 D',expected_updated_at:revC.updated_at});
+  ids.verifyFile.files = [fileA];
+  await ids.verifyFile.onchange();
+  await until(()=>ids.verifyStatus.className === 'review');
+  assert.equal(ids.packText.value,packC);
+  assert.match(ids.auditResult.textContent,/已失效/);
+  const c2 = copied.length, d2 = downloads.length;
+  await ids.downloadPack.click();
+  assert.equal(copied.length,c2);
+  assert.equal(downloads.length,d2);
+  assert.equal(ids.packPreview.hidden,false);
+  assert.ok(ids.packText.value.includes('正文版本 D'));
+  const packD = ids.packText.value;
+  await ids.downloadPack.click();
+  assert.equal(await downloads.at(-1).text(),packD);
+
+  // Branch 4: Read failure preserves preview D and blocks silent export
+  const realFetch = context.fetch;
+  context.fetch = async (p,o) => p.includes('/api/handoff') ? Promise.reject(new TypeError('offline')) : realFetch(p,o);
+  const c3 = copied.length, d3 = downloads.length;
+  await ids.copyPack.click();
+  await ids.downloadPack.click();
+  assert.equal(copied.length,c3);
+  assert.equal(downloads.length,d3);
+  assert.equal(ids.packText.value,packD);
+  context.fetch = realFetch;
+});
+
+test('Logged-in and offline vault read dialog closes after 5m hidden in pending, decrypting and recovered states without breaking create mode', async () => {
+  const server = service();
+  await server.ok('/api/profile','PUT',{content:'返修二测试画像'});
+  await server.ok('/api/memories','POST',{title:'样例',content:'加密测试正文'});
+  const {ids,downloads,events,context} = await loggedConsole(server);
+  let now = Date.now();
+  context.Date = class extends Date { static now() { return now; } };
+  ids.createVault.click();
+  ids.vaultPass.value = 'backup-pass-12345';
+  ids.vaultPassAgain.value = 'backup-pass-12345';
+  await ids.vaultForm.onsubmit({preventDefault(){}});
+  const backupBlob = downloads.at(-1);
+
+  // Logged-in pending read: <5m stays open, >=5m closes & clears
+  ids.inspectVault.click();
+  ids.backupInput.files = [backupBlob];
+  ids.backupInput.value = 'synthetic.rclbak';
+  ids.vaultPass.value = 'backup-pass-12345';
+  context.document.hidden = true;
+  events.visibilitychange();
+  now += 4 * 60 * 1000 + 59 * 1000;
+  context.document.hidden = false;
+  events.visibilitychange();
+  assert.equal(ids.vaultDialog.open,true);
+  assert.equal(ids.vaultPass.value,'backup-pass-12345');
+  assert.equal(ids.backupInput.files.length,1);
+
+  context.document.hidden = true;
+  events.visibilitychange();
+  now += 5 * 60 * 1000 + 1;
+  context.document.hidden = false;
+  events.visibilitychange();
+  assert.equal(ids.vaultDialog.open,false);
+  assert.equal(ids.vaultPass.value,'');
+  assert.equal(ids.backupInput.value,'');
+  assert.equal(ids.backupInput.files.length,0);
+
+  // Logged-in decrypting in flight: delayed read cannot reopen content or form
+  events.pointerdown();
+  const gate = Promise.withResolvers();
+  const slowFile = {
+    size: backupBlob.size,
+    slice(start,end) {
+      const part = backupBlob.slice(start,end);
+      return start === 0
+        ? { arrayBuffer: () => gate.promise.then(() => part.arrayBuffer()) }
+        : part;
+    }
+  };
+  ids.inspectVault.click();
+  ids.backupInput.files = [slowFile];
+  ids.backupInput.value = 'slow.rclbak';
+  ids.vaultPass.value = 'backup-pass-12345';
+  const readingTask = ids.vaultForm.onsubmit({preventDefault(){}});
+  context.document.hidden = true;
+  events.visibilitychange();
+  now += 5 * 60 * 1000 + 1;
+  context.document.hidden = false;
+  events.visibilitychange();
+  assert.equal(ids.vaultDialog.open,false);
+  gate.resolve();
+  await readingTask;
+  assert.equal(ids.vaultDialog.open,false);
+  assert.equal(ids.restoreReport.hidden,true);
+  assert.equal(ids.restoreText.textContent,'');
+  assert.equal(ids.vaultPass.value,'');
+
+  // Logged-in create mode: >=5m hidden must NOT disrupt create dialog
+  events.pointerdown();
+  ids.createVault.click();
+  ids.vaultPass.value = 'create-pass-98765';
+  context.document.hidden = true;
+  events.visibilitychange();
+  now += 6 * 60 * 1000;
+  context.document.hidden = false;
+  events.visibilitychange();
+  assert.equal(ids.vaultDialog.open,true);
+  assert.equal(ids.vaultPass.value,'create-pass-98765');
+  ids.closeVault.click();
+
+  // Offline pending & decrypting: <5m stays open, >=5m closes & clears
+  const offline = pageScript('web/console.html',server);
+  let offNow = Date.now();
+  offline.context.Date = class extends Date { static now() { return offNow; } };
+  offline.ids.offlineVault.click();
+  offline.ids.backupInput.files = [backupBlob];
+  offline.ids.backupInput.value = 'offline.rclbak';
+  offline.ids.vaultPass.value = 'backup-pass-12345';
+  offline.context.document.hidden = true;
+  offline.events.visibilitychange();
+  offNow += 4 * 60 * 1000;
+  offline.context.document.hidden = false;
+  offline.events.visibilitychange();
+  assert.equal(offline.ids.vaultDialog.open,true);
+  assert.equal(offline.ids.backupInput.files.length,1);
+
+  offline.context.document.hidden = true;
+  offline.events.visibilitychange();
+  offNow += 5 * 60 * 1000 + 1;
+  offline.context.document.hidden = false;
+  offline.events.visibilitychange();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  assert.equal(offline.ids.vaultPass.value,'');
+  assert.equal(offline.ids.backupInput.value,'');
+  assert.equal(offline.ids.backupInput.files.length,0);
+
+  // Offline decrypting in flight: delayed completion must not reopen form or report
+  const offGate = Promise.withResolvers();
+  const offSlowFile = {
+    size: backupBlob.size,
+    slice(start,end) {
+      const part = backupBlob.slice(start,end);
+      return start === 0
+        ? { arrayBuffer: () => offGate.promise.then(() => part.arrayBuffer()) }
+        : part;
+    }
+  };
+  offline.ids.offlineVault.click();
+  offline.ids.backupInput.files = [offSlowFile];
+  offline.ids.backupInput.value = 'offline-slow.rclbak';
+  offline.ids.vaultPass.value = 'backup-pass-12345';
+  const offReading = offline.ids.vaultForm.onsubmit({preventDefault(){}});
+  offline.context.document.hidden = true;
+  offline.events.visibilitychange();
+  offNow += 5 * 60 * 1000 + 1;
+  offline.context.document.hidden = false;
+  offline.events.visibilitychange();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  offGate.resolve();
+  await offReading;
+  assert.equal(offline.ids.vaultDialog.open,false);
+  assert.equal(offline.ids.restoreReport.hidden,true);
+  assert.equal(offline.ids.restoreText.textContent,'');
+  assert.equal(offline.ids.vaultPass.value,'');
+});
+
+test('Offline recovery clears and masks login token on open, manual close, idle timeout and hidden timeout', async () => {
+  const server = service();
+  const offline = pageScript('web/console.html',server);
+  let now = 5000000, idleHandle = null;
+  offline.context.Date = class extends Date { static now() { return now; } };
+  const origSetTimeout = offline.context.setTimeout;
+  offline.context.setTimeout = (fn,ms) => (ms >= 1000 && ms !== 30000 && ms !== 3600 && ms !== 7500)
+    ? (idleHandle = {fn,ms}) : origSetTimeout(fn,ms);
+  offline.context.clearTimeout = h => { if (h === idleHandle) idleHandle = null; else clearTimeout(h); };
+
+  // Open from login page with revealed fake token
+  offline.ids.token.value = 'fake-revealed-token';
+  offline.ids.reveal.click();
+  assert.equal(offline.ids.token.type,'text');
+  offline.ids.offlineVault.click();
+  assert.equal(offline.ids.token.value,'');
+  assert.equal(offline.ids.token.type,'password');
+  offline.ids.closeVault.click();
+  assert.equal(offline.ids.token.value,'');
+  assert.equal(offline.ids.token.type,'password');
+
+  // Idle 16m timeout also clears and masks login token
+  offline.ids.token.value = 'fake-revealed-token-2';
+  offline.ids.reveal.click();
+  offline.ids.offlineVault.click();
+  assert.equal(offline.ids.token.value,'');
+  assert.equal(offline.ids.token.type,'password');
+  offline.ids.token.value = 'unexpected-leftover';
+  offline.ids.token.type = 'text';
+  now += 16 * 60 * 1000;
+  idleHandle.fn();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  assert.equal(offline.ids.token.value,'');
+  assert.equal(offline.ids.token.type,'password');
+
+  // Hidden 6m timeout also clears and masks login token
+  offline.ids.token.value = 'fake-revealed-token-3';
+  offline.ids.reveal.click();
+  offline.ids.offlineVault.click();
+  offline.ids.token.value = 'unexpected-hidden';
+  offline.ids.token.type = 'text';
+  offline.context.document.hidden = true;
+  offline.events.visibilitychange();
+  now += 6 * 60 * 1000;
+  offline.context.document.hidden = false;
+  offline.events.visibilitychange();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  assert.equal(offline.ids.token.value,'');
+  assert.equal(offline.ids.token.type,'password');
+
+  // Normal login session still works cleanly
+  offline.ids.token.value = master;
+  await offline.ids.login.onsubmit({preventDefault(){}});
+  await until(()=>!offline.ids.desk.hidden);
+  assert.equal(offline.ids.token.value,'');
+  assert.equal(offline.ids.token.type,'password');
+});
+
+test('Locking on page 2 resets offset to 0 on re-login while preserving same-session page and scroll across profile switch', async () => {
+  const server = service();
+  const rows = Array.from({length:1001},(_,i)=>({
+    id:'page-item-'+String(i).padStart(4,'0'),
+    title:'分页条目 '+i,
+    content:'分页正文 '+i,
+    updated_at:'2026-12-10T08:'+String(Math.floor(i/60)).padStart(2,'0')+':'+String(i%60).padStart(2,'0')+'.000Z'
+  }));
+  await server.ok('/api/import','POST',{memories:rows});
+  const {ids,view,requests,context} = await loggedConsole(server);
+  await until(()=>ids.pageInfo.textContent === '第 1 / 34 页');
+  ids.next.click();
+  await until(()=>ids.pageInfo.textContent === '第 2 / 34 页');
+  context.window.scrollY = 240;
+
+  // Same session: switch to profile and back preserves page 2 and scrollY
+  view.profile.click();
+  await until(()=>!ids.profileForm.hidden);
+  view.active.click();
+  await until(()=>ids.pageInfo.textContent === '第 2 / 34 页');
+  assert.equal(context.window.scrollY,240);
+
+  // Lock and re-login: first request must have offset=0 and show page 1
+  ids.lockScreen.click();
+  const beforeRelogin = requests.length;
+  ids.token.value = master;
+  await ids.login.onsubmit({preventDefault(){}});
+  await until(()=>!ids.desk.hidden && ids.pageInfo.textContent.includes('34 页'));
+  const firstMemReq = requests.slice(beforeRelogin).find(r=>r.url.pathname === '/api/memories');
+  assert.ok(firstMemReq);
+  assert.equal(firstMemReq.url.searchParams.get('offset'),'0');
+  assert.equal(ids.pageInfo.textContent,'第 1 / 34 页');
+});
+
+test('Stale handoff preview keeps audit receipt invalidated across resubmit, repaste, request end and offline error until new pack is reviewed', async () => {
+  const server = service();
+  const {ok} = server;
+  await ok('/api/profile','PUT',{content:'复验一测试画像'});
+  const skill = '---\nname: recall-account-handoff\ndescription: demo\n---\n\n# Demo\n';
+  await ok('/api/memories','POST',{key:'recall-account-handoff-v1',title:'换号技能',content:skill,pinned:true});
+  const target = (await ok('/api/memories','POST',{key:'item-v1',title:'复验条目',content:'版本 A 正文',tags:['测试']})).memory;
+
+  const {ids,view,copied,downloads,context} = await loggedConsole(server);
+  view.transfer.click();
+  await until(()=>ids.packText.value.includes('版本 A 正文'));
+  const packA = ids.packText.value;
+  const digestA = packA.match(/<!-- recall-pack-v1 ([a-f0-9]{64}) -->/)[1];
+  const receiptFor = digest => JSON.stringify({pack:digest,active:2,profile:'ok',skill:'ok',recall:'ok',github:'ok',localSkills:'ok',sites:[]});
+  ids.auditInput.value = receiptFor(digestA);
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'vaultDone');
+  assert.match(ids.auditResult.textContent,/新账号回执与当前换号清单一致/);
+  await ids.downloadPack.click();
+  const fileA = downloads.at(-1);
+
+  // Path 1: checkService discovers A -> B mutation
+  const revB = (await ok('/api/memories','POST',{id:target.id,content:'版本 B 正文',expected_updated_at:target.updated_at})).memory;
+  await ids.checkService.click();
+  assert.equal(ids.packText.value,packA);
+  assert.equal(ids.auditResult.className,'review');
+  assert.match(ids.auditResult.textContent,/已失效/);
+  assert.match(ids.serviceStatus.textContent,/重新检查/);
+  assert.doesNotMatch(ids.serviceStatus.textContent,/重新核对/);
+  assert.equal(ids.rawSkill.disabled,true);
+
+  // Resubmitting old receipt A without refreshing must stay invalid
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'review');
+  assert.doesNotMatch(ids.auditResult.textContent,/新账号回执与当前换号清单一致/);
+
+  // Repasting old receipt A and submitting must stay invalid
+  ids.auditInput.value = receiptFor(digestA);
+  ids.auditInput.oninput();
+  assert.equal(ids.auditResult.hidden,false);
+  assert.equal(ids.auditResult.className,'review');
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'review');
+  assert.doesNotMatch(ids.auditResult.textContent,/新账号回执与当前换号清单一致/);
+
+  // Temporary network failure during checkService / refreshTransfer must not clear stale state
+  const realFetch = context.fetch;
+  context.fetch = async (p,o) => p.includes('/api/') ? Promise.reject(new TypeError('offline')) : realFetch(p,o);
+  await ids.checkService.click();
+  await ids.refreshTransfer.click();
+  context.fetch = realFetch;
+  assert.equal(ids.packText.value,packA);
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'review');
+  assert.doesNotMatch(ids.auditResult.textContent,/新账号回执与当前换号清单一致/);
+
+  // First export blocked and updates preview to B; second export matches B exactly
+  const c0 = copied.length, d0 = downloads.length;
+  await ids.copyPack.click();
+  assert.equal(copied.length,c0);
+  assert.equal(downloads.length,d0);
+  assert.ok(ids.packText.value.includes('版本 B 正文'));
+  const packB = ids.packText.value;
+  const digestB = packB.match(/<!-- recall-pack-v1 ([a-f0-9]{64}) -->/)[1];
+  await ids.copyPack.click();
+  assert.equal(copied.at(-1),packB);
+
+  // After reviewing B: old receipt A fails, new matching receipt B passes
+  ids.auditInput.value = receiptFor(digestA);
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'review');
+  ids.auditInput.value = receiptFor(digestB);
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'vaultDone');
+  assert.match(ids.auditResult.textContent,/新账号回执与当前换号清单一致/);
+
+  // Path 2: verifyFile discovers B -> C mutation
+  await ok('/api/memories','POST',{id:target.id,content:'版本 C 正文',expected_updated_at:revB.updated_at});
+  ids.verifyFile.files = [fileA];
+  await ids.verifyFile.onchange();
+  await until(()=>ids.verifyStatus.className === 'review');
+  assert.equal(ids.packText.value,packB);
+  assert.equal(ids.auditResult.className,'review');
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'review');
+  assert.doesNotMatch(ids.auditResult.textContent,/新账号回执与当前换号清单一致/);
+
+  // Also check verifyFile with matching file C warns with 「重新检查」 (not 「重新核对」)
+  const snapC = await ok('/api/handoff');
+  assert.equal(snapC.total,2);
+  await ids.refreshTransfer.click();
+  assert.ok(ids.packText.value.includes('版本 C 正文'));
+  const packC = ids.packText.value;
+  const digestC = packC.match(/<!-- recall-pack-v1 ([a-f0-9]{64}) -->/)[1];
+  ids.auditInput.value = receiptFor(digestB);
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'review');
+  ids.auditInput.value = receiptFor(digestC);
+  ids.auditSubmit.click();
+  assert.equal(ids.auditResult.className,'vaultDone');
+  assert.match(ids.auditResult.textContent,/新账号回执与当前换号清单一致/);
+});
+
+test('Offline original transcript decrypt honors vault generation across manual close, 5m hidden, 15m idle, reopen and normal retry', async () => {
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  async function makeOriginalBlob(plainText, passphrase) {
+    const iterations = 100000;
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const header = new Uint8Array(40);
+    header.set(new TextEncoder().encode('RCLORG01'),0);
+    new DataView(header.buffer).setUint32(8,iterations,false);
+    header.set(salt,12);
+    header.set(iv,28);
+    const baseKey = await crypto.subtle.importKey('raw',new TextEncoder().encode(passphrase),'PBKDF2',false,['deriveKey']);
+    const aesKey = await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations,hash:'SHA-256'},baseKey,{name:'AES-GCM',length:256},false,['encrypt']);
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:header},aesKey,new TextEncoder().encode(plainText)));
+    const blob = new Uint8Array(header.length + cipher.length);
+    blob.set(header,0);
+    blob.set(cipher,header.length);
+    return blob;
+  }
+  async function makeVaultWithOriginal(plainText, origPass, vaultPass) {
+    const srv = service({MEDIA0:new Binding()});
+    const ts = '2026-12-15T00:00:00.000Z';
+    const id = 'chatlog_fedcba9876543210_9999';
+    await srv.ok('/api/import','POST',{memories:[{
+      id,key:id,title:'含原文合成归档',content:'脱敏摘要',tags:['测试'],pinned:false,created_at:ts,updated_at:ts,deleted_at:ts
+    }]});
+    const origBlob = await makeOriginalBlob(plainText, origPass);
+    const origHash = hash(origBlob);
+    await srv.ok('/api/media/0/'+origHash+'/0','PUT',origBlob);
+    await srv.ok('/api/attachments/'+id,'POST',{sha256:origHash,shard:0,name:'.recall-original-v1.rco',parts:1,size:origBlob.length});
+    const {ids,downloads} = await loggedConsole(srv);
+    ids.createVault.click();
+    ids.vaultPass.value = vaultPass;
+    ids.vaultPassAgain.value = vaultPass;
+    await ids.vaultForm.onsubmit({preventDefault(){}});
+    return downloads.at(-1);
+  }
+
+  const origPass1 = 'orig-pass-first-12345';
+  const origPass2 = 'orig-pass-second-67890';
+  const vaultPass = 'vault-pass-offline-12345';
+  const bak1 = await makeVaultWithOriginal('第一份合成加密原文', origPass1, vaultPass);
+  const bak2 = await makeVaultWithOriginal('第二份合成加密原文', origPass2, vaultPass);
+
+  const server = service();
+  const offline = pageScript('web/console.html',server);
+  let now = Date.now(), idleHandle = null;
+  offline.context.Date = class extends Date { static now() { return now; } };
+  const origSetTimeout = offline.context.setTimeout;
+  offline.context.setTimeout = (fn,ms) => (ms >= 1000 && ms !== 30000 && ms !== 3600 && ms !== 7500)
+    ? (idleHandle = {fn,ms}) : origSetTimeout(fn,ms);
+  offline.context.clearTimeout = h => { if (h === idleHandle) idleHandle = null; else clearTimeout(h); };
+
+  let pauseNextDerive = null;
+  const realDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
+  const wrappedCrypto = {
+    getRandomValues: (...a) => crypto.getRandomValues(...a),
+    randomUUID: () => crypto.randomUUID(),
+    subtle: {
+      importKey: (...a) => crypto.subtle.importKey(...a),
+      digest: (...a) => crypto.subtle.digest(...a),
+      encrypt: (...a) => crypto.subtle.encrypt(...a),
+      decrypt: (...a) => crypto.subtle.decrypt(...a),
+      async deriveKey(algo, baseKey, derived, extractable, usages) {
+        const res = await realDeriveKey(algo, baseKey, derived, extractable, usages);
+        if (pauseNextDerive && algo.iterations === 100000) {
+          const gate = pauseNextDerive;
+          pauseNextDerive = null;
+          gate.hit.resolve();
+          await gate.release.promise;
+        }
+        return res;
+      }
+    }
+  };
+  offline.context.crypto = wrappedCrypto;
+
+  async function openOfflineBackup(blob) {
+    offline.ids.offlineVault.click();
+    offline.ids.backupInput.files = [blob];
+    offline.ids.backupInput.value = 'backup.rclbak';
+    offline.ids.vaultPass.value = vaultPass;
+    await offline.ids.vaultForm.onsubmit({preventDefault(){}});
+    assert.equal(offline.ids.restoreReport.hidden,false);
+    offline.ids.restoreMedia.value = '0';
+  }
+
+  async function settleOrFail(task, label) {
+    const done = await Promise.race([
+      task.then(() => true),
+      new Promise(r => setTimeout(() => r(false), 600))
+    ]);
+    if (!done) {
+      const reopened = offline.ids.originalKeyDialog.open;
+      if (offline.ids.originalKeyDialog.open) offline.ids.originalKeyDialog.close();
+      assert.fail(label + ' did not settle (originalKeyDialog.open=' + reopened + ')');
+    }
+  }
+
+  // 1) Normal session: wrong passphrase retries cleanly, right passphrase succeeds
+  await openOfflineBackup(bak1);
+  const normalTask = offline.ids.recoverReadable.click();
+  await until(()=>offline.ids.originalKeyDialog.open);
+  offline.ids.originalPassphrase.value = 'wrong-pass-once';
+  offline.ids.unlockOriginal.onsubmit({preventDefault(){}});
+  await until(()=>offline.ids.originalKeyDialog.open && offline.ids.originalKeyHint.textContent.includes('原文口令不正确'));
+  offline.ids.originalPassphrase.value = origPass1;
+  offline.ids.unlockOriginal.onsubmit({preventDefault(){}});
+  await normalTask;
+  assert.equal(offline.ids.originalDialog.open,true);
+  assert.equal(offline.ids.originalBody.textContent,'第一份合成加密原文');
+  offline.ids.closeOriginal.click();
+
+  // 2) Hidden exactly 5 minutes during paused wrong-passphrase deriveKey -> must not reopen key dialog
+  const gateHidden = { hit: Promise.withResolvers(), release: Promise.withResolvers() };
+  pauseNextDerive = gateHidden;
+  const hiddenTask = offline.ids.recoverReadable.click();
+  await until(()=>offline.ids.originalKeyDialog.open);
+  offline.ids.originalPassphrase.value = 'wrong-pass-hidden';
+  offline.ids.unlockOriginal.onsubmit({preventDefault(){}});
+  await gateHidden.hit.promise;
+  offline.context.document.hidden = true;
+  offline.events.visibilitychange();
+  now += 5 * 60 * 1000;
+  offline.context.document.hidden = false;
+  offline.events.visibilitychange();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  assert.equal(offline.ids.originalKeyDialog.open,false);
+  gateHidden.release.resolve();
+  await settleOrFail(hiddenTask, 'hiddenTask');
+  assert.equal(offline.ids.originalKeyDialog.open,false);
+  assert.equal(offline.ids.originalDialog.open,false);
+  assert.equal(offline.ids.originalBody.textContent,'');
+  assert.equal(offline.ids.vaultError.textContent,'');
+
+  // 3) Manual close during paused RIGHT-passphrase deriveKey -> late success must not open original
+  await openOfflineBackup(bak1);
+  const gateManual = { hit: Promise.withResolvers(), release: Promise.withResolvers() };
+  pauseNextDerive = gateManual;
+  const manualTask = offline.ids.recoverReadable.click();
+  await until(()=>offline.ids.originalKeyDialog.open);
+  offline.ids.originalPassphrase.value = origPass1;
+  offline.ids.unlockOriginal.onsubmit({preventDefault(){}});
+  await gateManual.hit.promise;
+  offline.ids.closeVault.click();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  gateManual.release.resolve();
+  await settleOrFail(manualTask, 'manualTask');
+  assert.equal(offline.ids.originalDialog.open,false);
+  assert.equal(offline.ids.originalKeyDialog.open,false);
+  assert.equal(offline.ids.originalBody.textContent,'');
+
+  // 4) 15-minute idle timeout during paused wrong-passphrase deriveKey -> must not reopen key dialog
+  await openOfflineBackup(bak1);
+  const gateIdle = { hit: Promise.withResolvers(), release: Promise.withResolvers() };
+  pauseNextDerive = gateIdle;
+  const idleTask = offline.ids.recoverReadable.click();
+  await until(()=>offline.ids.originalKeyDialog.open);
+  offline.ids.originalPassphrase.value = 'wrong-pass-idle';
+  offline.ids.unlockOriginal.onsubmit({preventDefault(){}});
+  await gateIdle.hit.promise;
+  now += 15 * 60 * 1000;
+  idleHandle.fn();
+  assert.equal(offline.ids.vaultDialog.open,false);
+  gateIdle.release.resolve();
+  await settleOrFail(idleTask, 'idleTask');
+  assert.equal(offline.ids.originalKeyDialog.open,false);
+  assert.equal(offline.ids.originalDialog.open,false);
+  assert.equal(offline.ids.originalBody.textContent,'');
+
+  // 5) Close and reopen a second backup -> late failure & late success from backup 1 must not pollute backup 2
+  await openOfflineBackup(bak1);
+  const gateReopenFail = { hit: Promise.withResolvers(), release: Promise.withResolvers() };
+  pauseNextDerive = gateReopenFail;
+  const reopenFailTask = offline.ids.recoverReadable.click();
+  await until(()=>offline.ids.originalKeyDialog.open);
+  offline.ids.originalPassphrase.value = 'wrong-pass-reopen';
+  offline.ids.unlockOriginal.onsubmit({preventDefault(){}});
+  await gateReopenFail.hit.promise;
+  offline.ids.closeVault.click();
+  await openOfflineBackup(bak2);
+  gateReopenFail.release.resolve();
+  await settleOrFail(reopenFailTask, 'reopenFailTask');
+  assert.equal(offline.ids.vaultDialog.open,true);
+  assert.equal(offline.ids.originalKeyDialog.open,false);
+  assert.equal(offline.ids.originalDialog.open,false);
+  assert.equal(offline.ids.vaultError.textContent,'');
+
+  offline.ids.closeVault.click();
+  await openOfflineBackup(bak1);
+  const gateReopenOk = { hit: Promise.withResolvers(), release: Promise.withResolvers() };
+  pauseNextDerive = gateReopenOk;
+  const reopenOkTask = offline.ids.recoverReadable.click();
+  await until(()=>offline.ids.originalKeyDialog.open);
+  offline.ids.originalPassphrase.value = origPass1;
+  offline.ids.unlockOriginal.onsubmit({preventDefault(){}});
+  await gateReopenOk.hit.promise;
+  offline.ids.closeVault.click();
+  await openOfflineBackup(bak2);
+  gateReopenOk.release.resolve();
+  await settleOrFail(reopenOkTask, 'reopenOkTask');
+  assert.equal(offline.ids.vaultDialog.open,true);
+  assert.equal(offline.ids.originalDialog.open,false);
+  assert.equal(offline.ids.originalKeyDialog.open,false);
+  assert.equal(offline.ids.originalBody.textContent,'');
+});
+
+test('Index-only attachments render highlighted non-downloadable rows without media requests while Worker downloads stay active', async () => {
+  const server = service({MEDIA0:new Binding()});
+  const {ok} = server;
+  const activeRec = (await ok('/api/memories','POST',{title:'活跃附件卡',content:'普通内容',tags:[]})).memory;
+  const archRec = (await ok('/api/memories','POST',{title:'归档附件卡',content:'归档普通内容',tags:[]})).memory;
+  await ok('/api/memories/'+archRec.id,'DELETE');
+  const bytes = Buffer.from('hello-attachment');
+  const fileHash = createHash('sha256').update(bytes).digest('hex');
+  await ok('/api/media/0/'+fileHash+'/0','PUT',bytes);
+  for (const id of [activeRec.id, archRec.id]) {
+    await ok('/api/attachments/'+id,'POST',{sha256:fileHash,shard:0,name:'文档.pdf',parts:1,size:bytes.length});
+  }
+
+  // Simulate index-only backend (downloadable: false) for both active and archived
+  const indexSession = await loggedConsole(server);
+  const origFetch = indexSession.context.fetch;
+  let mediaCalls = 0;
+  indexSession.context.fetch = async (p,o) => {
+    if (String(p).includes('/api/media/')) mediaCalls++;
+    const res = await origFetch(p,o);
+    if (String(p).includes('/api/memories?')) {
+      const data = await res.json();
+      for (const item of data.items || []) {
+        if (item.attachments) item.attachments = item.attachments.map(a => ({...a, downloadable:false}));
+      }
+      return Response.json(data);
+    }
+    return res;
+  };
+
+  for (const targetView of ['active','archived']) {
+    indexSession.view[targetView].click();
+    await until(()=>indexSession.ids.total.textContent !== '…');
+    indexSession.ids.query.value = '文档';
+    indexSession.ids.search.onsubmit({preventDefault(){}});
+    await until(()=>indexSession.ids.total.textContent === '1 条');
+    const attBox = elements(indexSession.ids.records).find(e=>e.className === 'attachments');
+    assert.ok(attBox);
+    assert.equal(elements(attBox).filter(e=>e.tagName === 'BUTTON').length,0);
+    assert.match(attBox.textContent,/本机仅有附件索引/);
+    assert.deepEqual(elements(attBox).filter(e=>e.tagName === 'MARK').map(e=>e.textContent),['文档']);
+    assert.match(indexSession.ids.records.textContent,/命中附件：文档\.pdf/);
+    assert.equal(mediaCalls,0);
+  }
+
+  // Worker backend with media support keeps working download buttons
+  const workerSession = await loggedConsole(server);
+  workerSession.ids.query.value = '文档';
+  workerSession.ids.search.onsubmit({preventDefault(){}});
+  await until(()=>workerSession.ids.total.textContent === '1 条');
+  const dlBtn = elements(workerSession.ids.records).find(e=>e.tagName === 'BUTTON' && e.textContent.includes('文档.pdf'));
+  assert.ok(dlBtn);
+  await dlBtn.click();
+  await until(()=>workerSession.downloads.length === 1);
+  assert.equal(await workerSession.downloads[0].text(),'hello-attachment');
 });

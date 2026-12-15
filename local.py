@@ -204,6 +204,11 @@ class Store:
         archived = args.get("archived", "0")
         check(archived in ("0", "1", "true", "false"), "归档参数应为 0、1、true 或 false。")
         where = "deleted_at IS NOT NULL" if archived in ("1", "true") else "deleted_at IS NULL"
+        if "pinned" in args:
+            pinned = args["pinned"]
+            check(pinned in ("0", "1", "true", "false", True, False), "置顶筛选参数应为 0、1、true 或 false。")
+            if pinned in ("1", "true", True):
+                where += " AND pinned=1"
         terms = []
         ranking = []
         order = "pinned DESC,updated_at DESC,id DESC"
@@ -221,9 +226,7 @@ class Store:
                 tests.append("EXISTS(SELECT 1 FROM json_each(memories.tags) "
                              "WHERE length(value)>=2 AND instr(?,lower(value))>0)")
                 terms.append(query)
-            elif self.db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_attachments'"
-            ).fetchone():
+            elif self.has_attachments_table():
                 tests.append("EXISTS(SELECT 1 FROM archive_attachments a WHERE a.memory_id=memories.id "
                              "AND a.name NOT LIKE '.recall-original-%' AND instr(a.normalized_name,?)>0)")
                 terms.append(query)
@@ -245,6 +248,37 @@ class Store:
             [*terms, *ranking, limit, offset],
         )
         return {"items": [memory(row) for row in rows], "total": total}
+
+    SUPPORTS_MEDIA = False
+
+    def has_attachments_table(self):
+        return bool(self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive_attachments'"
+        ).fetchone())
+
+    def include_attachments(self, page):
+        items = page.get("items") or []
+        if not items or not self.has_attachments_table():
+            return page
+        by_id = {item["id"]: item for item in items}
+        rows = self.db.execute(
+            "SELECT memory_id,sha256,shard,name,parts,size FROM archive_attachments "
+            "WHERE memory_id IN (SELECT value FROM json_each(?)) "
+            "AND name NOT LIKE '.recall-original-%' ORDER BY name,sha256",
+            (encode(list(by_id)),),
+        )
+        for row in rows:
+            owner = by_id.get(row["memory_id"])
+            if owner is not None:
+                owner.setdefault("attachments", []).append({
+                    "sha256": row["sha256"],
+                    "shard": row["shard"],
+                    "name": row["name"],
+                    "parts": row["parts"],
+                    "size": row["size"],
+                    "downloadable": self.SUPPORTS_MEDIA,
+                })
+        return page
 
     def bootstrap(self, args):
         def preview(item):
@@ -413,7 +447,7 @@ class Store:
         if pair == ("PUT", "/api/profile"):
             return {"profile": self.update_profile(data)}
         if pair == ("GET", "/api/memories"):
-            return self.search(args)
+            return self.include_attachments(self.search(args))
         if pair == ("POST", "/api/memories"):
             return {"memory": self.save(data)}
         if pair == ("POST", "/api/lookup"):
