@@ -25,7 +25,8 @@ const routes = new Map([
   ['GET /api/tags','listTags'],
   ['POST /api/lookup','lookupMemories'],
   ['GET /api/export','exportMemories'], ['POST /api/import','importMemories'],
-  ['GET /api/handoff','handoffSnapshot']
+  ['GET /api/handoff','handoffSnapshot'],
+  ['GET /api/sync/status','getSyncStatus'], ['PUT /api/sync/status','putSyncStatus']
 ]);
 function failure(err) {
   if (err instanceof Failure) return err;

@@ -1375,12 +1375,25 @@ def run_suite(chrome_path, screenshots_dir=None):
                 assert page3.evaluate("() => window.__folderOps.length === 0"), f"R5-RW1 Path B wrote after close/lock: {page3.evaluate('() => window.__folderOps')}"
                 report["checks"]["r5_rw1_volume_lock_and_folder_abort"] = True
 
+                # Hold the first status response through navigation to catch a late view reset.
+                held_status = []
+                def hold_status(route):
+                    held_status.append(route)
+                page3.route("**/api/sync/status*", hold_status)
                 # R5-Rework #2 & #3 on clean page3 after relogin
                 page3.fill("#token", key)
                 page3.click("#enter")
                 wait_until(page3, lambda: not page3.locator("#desk").is_hidden())
                 page3.click('button[data-view="relay"]')
                 wait_until(page3, lambda: len(page3.locator("#openingPack").input_value()) > 0)
+
+                wait_until(page3, lambda: bool(held_status))
+                with page3.expect_response(lambda r: "/api/sync/status" in r.url):
+                    held_status[0].continue_()
+                page3.unroute("**/api/sync/status*", hold_status)
+                page3.wait_for_load_state("networkidle")
+                assert page3.locator("#captureInput").is_visible()
+                report["checks"]["slow_status_keeps_relay"] = True
 
                 # R5-Rework #2: Commit batch A preserves unparsed batch B in #captureInput
                 batch_a = json.dumps([{"key": "demo-batch-a", "content": "原始草稿甲"}], ensure_ascii=False)
@@ -1620,6 +1633,209 @@ def run_suite(chrome_path, screenshots_dir=None):
                 report["checks"]["r6_5_oauth_panel_local_status"] = True
             finally:
                 page4.close()
+
+            # Round 7 desktop sync UI: REAL LocalSyncBridge + REAL isolated local memory worker (zero mock bridge!)
+            from sync.daemon import LocalSyncBridge
+            from tests.test_sync import IsolatedLocalMemoryWorker, write_local_md
+
+            r7_tmp = Path(tmp) / "r7_real_sync"
+            r7_state = r7_tmp / "state"
+            r7_inbox = r7_tmp / "inbox"
+            r7_inbox.mkdir(parents=True, exist_ok=True)
+            r7_local_worker = IsolatedLocalMemoryWorker()
+            write_local_md(
+                r7_inbox,
+                "reference_r7_seed_hist.md",
+                name="既有历史条目",
+                key="r7-hist-unselected",
+                sync_flag="allow",
+                body="默认未勾选的历史记录不应被自动补传。",
+            )
+            write_local_md(
+                r7_inbox,
+                "reference_r7_seed_deny.md",
+                name="明确拒绝同步",
+                key="r7-deny-seed",
+                sync_flag="deny",
+                body="禁止上传的私密条目。",
+            )
+            r7_bridge = LocalSyncBridge(
+                state_dir=r7_state,
+                default_cloud_url=url,
+                default_cloud_key=key,
+                initial_overrides={
+                    "local_url": r7_local_worker.base_url,
+                    "inbox_dir": str(r7_inbox),
+                    "receive_dir": str(r7_inbox),
+                    "interval_sec": 1,
+                },
+            )
+            srv.sync_bridge = r7_bridge
+            ctx_r7 = browser.new_context(viewport={"width": 1280, "height": 800}, color_scheme="dark")
+            ctx_r7.route("**/*", loopback_only)
+            page7 = ctx_r7.new_page()
+            try:
+                page7.set_viewport_size({"width": 1280, "height": 800})
+                page7.goto(url + "/", wait_until="domcontentloaded")
+                page7.fill("#token", key)
+                page7.click("#enter")
+                # Starts unconfigured from blank state (never false green)
+                wait_until(page7, lambda: page7.locator("#syncPill").is_visible() and "尚未选择共享内容" in (page7.locator("#syncPillText").text_content() or ""))
+                wait_until(page7, lambda: page7.locator("#records article.entry").count() >= 1)
+                assert not page7.evaluate("() => document.getElementById('syncPill').classList.contains('st-synced')")
+
+                # Open sync dialog -> scope section auto-opens -> run real read-only preview -> approve -> start real daemon
+                page7.click("#syncPill")
+                wait_until(page7, lambda: page7.evaluate("() => document.getElementById('syncDialog').open"))
+                wait_until(page7, lambda: page7.locator("#syncScopeSection").is_visible() and "就绪" in (page7.locator("#syncCfgStatus").text_content() or ""))
+                page7.check("#syncOptInbox")
+                page7.click("#syncPreviewBtn")
+                wait_until(page7, lambda: page7.locator("#syncPreviewBox").is_visible() and "只读预览完成" in (page7.locator("#syncPreviewSummary").text_content() or ""))
+                # Historical item is shown unchecked by default; denied item is excluded
+                assert "既有历史条目" in (page7.locator("#syncPreviewLocalList").text_content() or "")
+                assert "明确拒绝同步" not in (page7.locator("#syncPreviewLocalList").text_content() or "")
+                page7.click("#syncApproveBtn")
+                wait_until(page7, lambda: not page7.locator("#syncScopeSection").is_visible())
+                # Start real background daemon -> syncs cleanly and turns green '已同步 · HH:MM'
+                page7.click("#syncDaemonBtn")
+                wait_until(page7, lambda: "已同步" in (page7.locator("#syncPillText").text_content() or ""), timeout=12.0)
+                assert page7.evaluate("() => document.getElementById('syncPill').classList.contains('st-synced')")
+                assert "本地 → 云端" in (page7.locator("#syncDialog").text_content() or "")
+                assert "云端 → 本地" in (page7.locator("#syncDialog").text_content() or "")
+                assert not page7.locator("#syncNowBtn").is_disabled()
+                if shot_root:
+                    page7.screenshot(path=str(shot_root / "r7_sync_synced_dark.png"), full_page=False)
+                page7.click("#closeSyncDialog")
+                assert page7.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 1
+                if shot_root:
+                    page7.screenshot(path=str(shot_root / "r7_sync_topbar_dark.png"), full_page=False)
+
+                page7.click("#theme")
+                wait_until(page7, lambda: page7.evaluate("() => document.documentElement.dataset.theme === 'light'"))
+                if shot_root:
+                    page7.screenshot(path=str(shot_root / "r7_sync_topbar_light.png"), full_page=False)
+                page7.click("#syncPill")
+                wait_until(page7, lambda: page7.evaluate("() => document.getElementById('syncDialog').open"))
+                if shot_root:
+                    page7.screenshot(path=str(shot_root / "r7_sync_synced_light.png"), full_page=False)
+                page7.click("#closeSyncDialog")
+                report["checks"]["r7_1_sync_status_synced_dark_light"] = True
+
+                # Create a real synced record after approval, then create a real dual-side edit conflict!
+                r7_cloud_ad = r7_bridge._require_engine().cloud
+                conf_file = write_local_md(
+                    r7_inbox,
+                    "reference_r7_conflict.md",
+                    name="阶段复盘计划",
+                    key="shared-study-note",
+                    sync_flag="allow",
+                    body="第 1 周完成基础章节整理。\n每日复盘 30 分钟。",
+                )
+                wait_until(
+                    page7,
+                    lambda: r7_cloud_ad.find_by_id_or_key(business_key="shared-study-note") is not None,
+                    timeout=12.0,
+                )
+                # Stop daemon briefly while mutating both sides so both edits land cleanly before next check
+                r7_bridge.stop_daemon()
+                c_base = r7_cloud_ad.find_by_id_or_key(business_key="shared-study-note")
+                r7_cloud_ad.update_memory(
+                    cloud_id=c_base["id"],
+                    expected_updated_at=c_base["updated_at"],
+                    existing_tags=list(c_base.get("tags") or []),
+                    existing_pinned=bool(c_base.get("pinned", False)),
+                    business_key="shared-study-note",
+                    title="阶段复盘计划",
+                    content="第 1 周完成基础章节整理。\n每日复盘 30 分钟，周末做模拟自测。",
+                )
+                write_local_md(
+                    r7_inbox,
+                    conf_file.name,
+                    name="阶段复盘计划",
+                    key="shared-study-note",
+                    sync_flag="allow",
+                    body="第 1 周完成基础章节整理。\n每日复盘 45 分钟，并补充错题卡片。",
+                )
+
+                page7.click("#syncPill")
+                wait_until(page7, lambda: page7.evaluate("() => document.getElementById('syncDialog').open"))
+                page7.click("#syncNowBtn")
+                wait_until(page7, lambda: "有 1 条冲突" in (page7.locator("#syncPillText").text_content() or ""), timeout=12.0)
+                page7.click("#syncReviewBtn")
+                wait_until(page7, lambda: page7.locator("#syncReviewSection .syncReviewCard").count() == 1)
+                assert "上次同步确认版" in (page7.locator("#syncReviewList").text_content() or "")
+                assert page7.locator("#syncReviewList .diffBox").count() >= 1
+                assert "有 1 条冲突" in (page7.locator("#syncStateLabel").text_content() or "")
+                page7.locator("#syncReviewSection").scroll_into_view_if_needed()
+                page7.wait_for_timeout(120)
+                if shot_root:
+                    page7.screenshot(path=str(shot_root / "r7_sync_conflict_light.png"), full_page=False)
+                page7.click("#closeSyncDialog")
+                page7.click("#theme")
+                wait_until(page7, lambda: page7.evaluate("() => document.documentElement.dataset.theme === 'dark'"))
+                page7.click("#syncPill")
+                wait_until(page7, lambda: page7.evaluate("() => document.getElementById('syncDialog').open"))
+                page7.locator("#syncReviewSection").scroll_into_view_if_needed()
+                page7.wait_for_timeout(120)
+                if shot_root:
+                    page7.screenshot(path=str(shot_root / "r7_sync_conflict_dark.png"), full_page=False)
+                page7.click("#closeSyncDialog")
+
+                # Pause / Resume toggle on real LocalSyncBridge
+                page7.click("#syncPill")
+                page7.click("#syncPauseBtn")
+                wait_until(page7, lambda: "同步已暂停" in (page7.locator("#syncPillText").text_content() or ""))
+                page7.click("#syncPauseBtn")
+                wait_until(page7, lambda: "有 1 条冲突" in (page7.locator("#syncPillText").text_content() or ""))
+                report["checks"]["r7_2_sync_conflict_diff_and_controls"] = True
+
+                # Lock screen MUST immediately hide sync pill, close sync dialog and clear review details
+                page7.click("#closeSyncDialog")
+                page7.click("#lockScreen")
+                wait_until(page7, lambda: page7.locator("#gate").is_visible())
+                assert not page7.locator("#syncPill").is_visible()
+                assert not page7.evaluate("() => document.getElementById('syncDialog').open")
+                assert page7.locator("#syncReviewList").text_content() == ""
+                if shot_root:
+                    page7.screenshot(path=str(shot_root / "r7_sync_locked_dark.png"), full_page=False)
+
+                # Unmount sync bridge + stale summary -> MUST show stale/unknown, NEVER false green
+                r7_bridge.close()
+                srv.sync_bridge = None
+                stale_ts = "2026-12-01T00:00:00.000Z"
+                req_put = urllib.request.Request(
+                    url + "/api/sync/status",
+                    data=json.dumps({
+                        "schema_version": 1,
+                        "state": "synced",
+                        "mode": "summary",
+                        "paused": False,
+                        "pair_label": "过期摘要测试",
+                        "scope_summary": "仅同步指定入口",
+                        "updated_at": stale_ts,
+                        "stale_after_sec": 120,
+                        "last_check_at": stale_ts,
+                        "last_success_at": stale_ts,
+                        "local_to_cloud": {"scope_label": "收件箱", "complete": True},
+                        "cloud_to_local": {"scope_label": "共享同步", "complete": True},
+                    }).encode("utf-8"),
+                    headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                    method="PUT",
+                )
+                with urllib.request.urlopen(req_put, timeout=5) as resp:
+                    assert resp.status == 200
+                page7.fill("#token", key)
+                page7.click("#enter")
+                wait_until(page7, lambda: page7.locator("#syncPill").is_visible())
+                assert page7.locator("#syncPillText").text_content() in ("状态已过期", "本机状态未知")
+                assert not page7.evaluate("() => document.getElementById('syncPill').classList.contains('st-synced')")
+                report["checks"]["r7_3_sync_lock_wipe_and_stale_guard"] = True
+            finally:
+                r7_bridge.close()
+                r7_local_worker.close()
+                srv.sync_bridge = None
+                page7.close()
+                ctx_r7.close()
 
             ctx_rm.close()
             browser.close()

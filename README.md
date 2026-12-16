@@ -6,7 +6,7 @@
 
 ### 朋友 5 分钟快速拥有自己的库
 
-**懒人一键法（推荐）**：下载本仓库 ZIP 解压（或 `git clone`），把文件夹交给你的 Codex / Claude / Antigravity 等 AI 助手，直接发这句话：
+**懒人一键法（推荐）**：下载本仓库 ZIP 解压（或 `git clone`），把文件夹交给你的 Codex，直接发这句话：
 > 「帮我按 README 把这个拾忆记忆库部署到我自己的 Cloudflare 免费账号（帮我建一个 `recall-db` D1 数据库、填入 `wrangler.toml`、生成 48 位随机密钥并设置 `MEMORY_API_KEY`，然后 `npx wrangler deploy` 并验收 `/health`）。」
 
 **手动 4 步（约 5 分钟，免费免绑卡）**：
@@ -105,9 +105,9 @@ Cloudflare 当前的 [Workers Free](https://developers.cloudflare.com/workers/pl
 
 仅在仍可编辑时，将 `https://你的域名/openapi.json` 按 URL 导入，或从指南复制替换好域名的 [OpenAPI 3.1.0 模板](pack/openapi.json)。认证选择 API Key 和 Bearer。隐私政策地址为根地址加 `/privacy`。使用 [助手指令](pack/gpt-instructions.txt)，保持「仅自己」。公开隐私政策无法保证通过平台审核，也不会隔离不同访客。**有链接的人可能借同一授权读取或修改你的整个库。**
 
-### Codex、Antigravity、DSH
+### Codex 连接设置
 
-仅对支持 [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 与自定义 Bearer 请求头的客户端使用。Codex 可从指南复制下列独立配置。把示例域名换成自己的，密钥通过客户端进程环境或安全凭证管理器提供。其他客户端按其实际版本设置同一地址和认证头，不要把变量名当作密钥原文。
+仅对支持 [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 与自定义 Bearer 请求头的客户端使用。Codex 可从指南复制下列独立配置。把示例域名换成自己的，密钥通过客户端进程环境或安全凭证管理器提供。只向自己信任的客户端提供访问权限，不要把变量名当作密钥原文。
 
 ```toml
 [mcp_servers.recall]
@@ -117,17 +117,28 @@ bearer_token_env_var = "MEMORY_API_KEY"
 
 此工程不修改任何客户端配置，不接管已有的本机记忆工具。新账号、新设备需要重新授权到同一服务。
 
+## 独立模式与可选同步
+
+本机控制台默认独立运行，不会自动读取其他应用的记忆文件。常规换号只需连接自己的拾忆实例。公开仓库中的示例内容用于演示，请把个人数据、配置和备份放在仓库之外。
+
+如需连接自建的兼容记忆服务，启动本机控制台时用 `--local-url` 明确指定带端口的 HTTP 回环地址。仅当服务支持 `/remember`、`/search/memory` 和 `/get_full` 时使用此功能。先选择目录、方向和云端共享标签，预览差异后再确认范围。授权和启动后台是两个独立步骤。
+
+- 本地文件同时需要获准目录和明确的共享标记，例如 Markdown 文件头中的 `sync: allow`。未标记、私密或标记有冲突的记录不会自动上传。来源按目录和标记判断，不验证写入者的身份。
+- 云端仅同步带指定共享标签的活跃记忆。未勾选的历史记录默认不补传。目录或预览内容发生变化时需重新确认。
+- 支持暂停、撤销、失败重试和冲突对比。已有记录在仅支持追加的服务上更新时需要手动确认。运行 `python -B -m sync.daemon --help` 查看独立后台命令。
+- 下方 `sync-up` 与 `sync-down` 是单独的整库合并工具，不受上述逐条筛选规则限制。使用前请备份并核对目标库。
+
 ## 脱敏、推送、双向同步和备份
 
 ```powershell
-python -B local.py sanitize
-python -B local.py push --url https://recall-memory.example.workers.dev
+python -B local.py sanitize --source "./private/MEMORY.md"
+python -B local.py push --source "./private/MEMORY.md" --url https://recall-memory.example.workers.dev
 python -B local.py pull --url https://recall-memory.example.workers.dev
 python -B local.py sync-up --url https://recall-memory.example.workers.dev
 python -B local.py sync-down --url https://recall-memory.example.workers.dev
 ```
 
-- `sanitize` 默认只读 `~/.gemini/config/MEMORY.md`。可追加 `--source "路径"` 指定 UTF-8 文件。输出在 `private/sanitized.json` 和 `private/sanitized.md`，已有同名文件时另存。它只匹配预先批准的关键词组并生成固定措辞，不复制任意原文。可能漏掉其他记忆或误判否定句，请人工复核。
+- `sanitize` 和 `push` 均须通过 `--source "路径"` 指定 UTF-8 文件。输出在 `private/sanitized.json` 和 `private/sanitized.md`，已有同名文件时另存。它只匹配预先批准的关键词组并生成固定措辞，不复制任意原文。可能漏掉其他记忆或误判否定句，请人工复核。
 - `push`、`pull`、`sync-up`、`sync-down` 默认直连，可加 `--proxy http://127.0.0.1:7897`。仅接受 HTTP 回环代理（主机为 `127.0.0.1` 或 `localhost`，端口 1–65535），访问本机服务始终直连，禁止重定向。
 - `push` 重新生成白名单内容，显示准确目标及待发送内容，输入 `YES` 后才推送。它不发送原文、本机数据库或之前手改的文件。要推送自行整理的内容，请用控制台导入或下方 `sync-up`。未提供时间的种子不会覆盖库里已有的同一条记录。
 - `pull` 从自己的服务拉取完整 JSON 和便于阅读的 Markdown，保存到 `private/backups/`，文件名含 UTC 时间。两种文件都含归档、画像历史和记忆历史，均为明文。恢复时优先在空库导入 JSON，确认画像、记录数和历史后再切换。

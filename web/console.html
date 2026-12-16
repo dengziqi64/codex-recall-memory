@@ -194,6 +194,10 @@
       0%, 100% { opacity: .52 }
       50% { opacity: .95 }
     }
+    @keyframes recallSpin {
+      from { transform: rotate(0deg) }
+      to { transform: rotate(360deg) }
+    }
 
     /* === 4. Topbar & Login Gate === */
     .topbar {
@@ -222,6 +226,29 @@
       background: var(--jade); box-shadow: 0 0 0 4px var(--glow);
     }
     .network.blocked:before { background: var(--rose) }
+    .topbar .syncPill {
+      display: inline-flex; align-items: center; gap: 7px;
+      min-height: 36px; min-width: 0; padding: 5px 12px; border-radius: 999px;
+      font-size: 13px; font-weight: 560; line-height: 1.3; white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      background: var(--panel); border: 1px solid var(--line); color: var(--muted);
+    }
+    .topbar .syncPill .i { width: 15px; height: 15px; flex-shrink: 0 }
+    .topbar .syncPill.st-synced { color: var(--jade); border-color: #6cc5ae55; background: #14332d99 }
+    .topbar .syncPill.st-oneway { color: #7cc4fa; border-color: #7cc4fa55; background: #132c4299 }
+    .topbar .syncPill.st-syncing { color: var(--jade); border-color: var(--jade); background: var(--glow) }
+    .topbar .syncPill.st-syncing .i { animation: recallSpin 1.2s linear infinite }
+    .topbar .syncPill.st-pending,
+    .topbar .syncPill.st-paused,
+    .topbar .syncPill.st-stopped,
+    .topbar .syncPill.st-unconfigured { color: var(--gold); border-color: var(--gold-soft); background: #ebc68a14 }
+    .topbar .syncPill.st-conflict,
+    .topbar .syncPill.st-failed,
+    .topbar .syncPill.st-source-err,
+    .topbar .syncPill.st-auth { color: var(--rose); border-color: #f9a69e7a; background: var(--rose-soft) }
+    .topbar .syncPill.st-offline,
+    .topbar .syncPill.st-unknown { color: var(--muted); border-color: var(--line); background: var(--panel) }
+    .topbar .syncPill:hover:enabled { border-color: var(--line-hi); filter: brightness(1.06) }
     .gate {
       display: grid;
       place-items: center;
@@ -675,6 +702,90 @@
     .volumeTag.warn { background: #ebc68a1a; color: var(--gold) }
     #jsonVolumeDialog { width: min(640px, calc(100vw - 24px)) }
     #shortcutDialog { width: min(440px, calc(100vw - 28px)) }
+    #syncDialog { width: min(780px, calc(100vw - 32px)) }
+    #syncDialog .dialogBody { padding: 18px 22px; gap: 13px }
+    .syncOverview {
+      display: grid; gap: 8px; padding: 13px 16px; border-radius: 14px;
+      border: 1px solid var(--line); background: var(--field);
+    }
+    .syncOverviewTop { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap }
+    .syncStateBadge {
+      display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 999px;
+      font-size: 13px; font-weight: 640; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    }
+    .syncStateBadge .i { width: 15px; height: 15px }
+    .syncStateBadge.st-synced { color: var(--jade); border-color: #6cc5ae66; background: var(--glow) }
+    .syncStateBadge.st-oneway { color: #7cc4fa; border-color: #7cc4fa66; background: #132c4280 }
+    .syncStateBadge.st-syncing { color: var(--jade); border-color: var(--jade); background: var(--glow) }
+    .syncStateBadge.st-pending,
+    .syncStateBadge.st-paused,
+    .syncStateBadge.st-stopped,
+    .syncStateBadge.st-unconfigured { color: var(--gold); border-color: var(--gold-soft); background: #ebc68a16 }
+    .syncStateBadge.st-conflict,
+    .syncStateBadge.st-failed,
+    .syncStateBadge.st-source-err,
+    .syncStateBadge.st-auth { color: var(--rose); border-color: #f9a69e80; background: var(--rose-soft) }
+    .syncStateBadge.st-offline,
+    .syncStateBadge.st-unknown { color: var(--muted); border-color: var(--line); background: var(--panel-hi) }
+    .syncModeTag {
+      font-size: 12px; color: var(--muted); padding: 2px 9px; border-radius: 8px;
+      border: 1px solid var(--line-soft); background: var(--panel);
+    }
+    .syncMetaRow { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums }
+    .syncMetaRow strong { color: var(--ink); font-weight: 560 }
+    .syncAlertBox {
+      padding: 11px 13px; border-radius: 11px; border: 1px solid var(--gold-soft);
+      background: #ebc68a10; color: var(--gold); font-size: 13.5px; line-height: 1.65;
+    }
+    .syncAlertBox.isError { border-color: #f9a69e7a; background: var(--rose-soft); color: var(--rose) }
+    .syncDirGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px }
+    .syncDirCard {
+      display: grid; gap: 10px; align-content: start; padding: 15px 16px;
+      border-radius: 14px; border: 1px solid var(--line); background: var(--panel);
+    }
+    .syncDirCard h3 { font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px }
+    .syncDirCard .syncDirScope { font-size: 13px; color: var(--ink); line-height: 1.55 }
+    .syncDirCard .syncDirCap { font-size: 12.5px; color: var(--dim); line-height: 1.55 }
+    .syncStatsGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; font-size: 12.5px; font-variant-numeric: tabular-nums }
+    .syncStatItem { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; border-radius: 8px; background: var(--field); color: var(--muted) }
+    .syncStatItem b { color: var(--ink); font-weight: 620 }
+    .syncStatItem.hasWarn b { color: var(--gold) }
+    .syncStatItem.hasErr b { color: var(--rose) }
+    .syncDirTimes { display: grid; gap: 3px; font-size: 12.5px; color: var(--muted); padding-top: 6px; border-top: 1px solid var(--line-soft); font-variant-numeric: tabular-nums }
+    .syncActionsBar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+    .syncActionsBar button { min-height: 38px; padding: 6px 13px; font-size: 13.5px }
+    #syncReviewSection { display: grid; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line) }
+    .syncReviewCard {
+      display: grid; gap: 10px; padding: 14px 16px; border-radius: 13px;
+      border: 1px solid var(--line-hi); background: var(--field);
+    }
+    .syncReviewHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+    .syncReviewGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+    .syncReviewPane {
+      min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+      background: var(--panel); display: grid; gap: 5px; align-content: start;
+    }
+    .syncReviewPane pre { max-height: 160px; overflow: auto; font-size: 13px; line-height: 1.6 }
+    .syncMergeBox { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--jade); background: var(--panel) }
+    .syncMergeBox textarea { min-height: 92px; font-size: 13.5px }
+    .syncReviewActions { display: flex; flex-wrap: wrap; gap: 7px }
+    .syncReviewActions button { min-height: 36px; padding: 5px 11px; font-size: 13px }
+    #syncScopeSection {
+      display: grid; gap: 11px; padding: 14px 16px; border-radius: 13px;
+      border: 1px solid var(--line-hi); background: var(--field);
+    }
+    .syncScopeGrid { display: grid; gap: 8px }
+    .syncCheckRow { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; color: var(--ink); line-height: 1.5; cursor: pointer }
+    .syncCheckRow input[type="checkbox"] { margin-top: 3px; flex-shrink: 0 }
+    .syncCfgGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+    .syncCfgField { display: grid; gap: 4px }
+    .syncCfgField label { font-size: 12.5px; color: var(--muted) }
+    .syncCfgField input { font-size: 13px; padding: 7px 10px }
+    .syncProjList { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel) }
+    .syncPreviewBox { display: grid; gap: 9px; padding: 11px 13px; border-radius: 11px; border: 1px solid var(--line); background: var(--panel) }
+    .syncPreviewList { display: grid; gap: 6px; max-height: 180px; overflow: auto }
+    .syncPreviewItem { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--field); font-size: 13px; line-height: 1.45 }
+    .syncPreviewItem small { display: block; color: var(--muted); font-size: 12px }
     .shortcutList { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px }
     .shortcutList li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 9px; border-bottom: 1px solid var(--line-soft); font-size: 14px }
     .shortcutList li:last-child { border-bottom: 0; padding-bottom: 0 }
@@ -735,6 +846,30 @@
     [data-theme="light"] #toast.warn { background: #8f241f; color: #fff6f5; border-color: #6d1915 }
     [data-theme="light"] .inlineFeedback { background: #e3f5ef; color: #075949; border-color: #79c2b0 }
     [data-theme="light"] .conflictBox { border-color: #d98982 }
+    [data-theme="light"] .topbar .syncPill { background: #fff; border-color: var(--line-hi) }
+    [data-theme="light"] .topbar .syncPill.st-synced { background: #e3f5ef; border-color: #79c2b0; color: #075949 }
+    [data-theme="light"] .topbar .syncPill.st-oneway { background: #e7f3fe; border-color: #7cb5ec; color: #0e4f8a }
+    [data-theme="light"] .topbar .syncPill.st-syncing { background: #e3f5ef; border-color: var(--jade); color: var(--jade) }
+    [data-theme="light"] .topbar .syncPill.st-pending,
+    [data-theme="light"] .topbar .syncPill.st-paused,
+    [data-theme="light"] .topbar .syncPill.st-stopped,
+    [data-theme="light"] .topbar .syncPill.st-unconfigured { background: #fdf5e6; border-color: #dfb46b; color: #7a4d07 }
+    [data-theme="light"] .topbar .syncPill.st-conflict,
+    [data-theme="light"] .topbar .syncPill.st-failed,
+    [data-theme="light"] .topbar .syncPill.st-source-err,
+    [data-theme="light"] .topbar .syncPill.st-auth { background: #fcebeb; border-color: #e29d98; color: #8f241f }
+    [data-theme="light"] .syncStateBadge.st-synced { background: #e3f5ef; border-color: #79c2b0; color: #075949 }
+    [data-theme="light"] .syncStateBadge.st-oneway { background: #e7f3fe; border-color: #7cb5ec; color: #0e4f8a }
+    [data-theme="light"] .syncStateBadge.st-pending,
+    [data-theme="light"] .syncStateBadge.st-paused,
+    [data-theme="light"] .syncStateBadge.st-stopped,
+    [data-theme="light"] .syncStateBadge.st-unconfigured { background: #fdf5e6; border-color: #dfb46b; color: #7a4d07 }
+    [data-theme="light"] .syncStateBadge.st-conflict,
+    [data-theme="light"] .syncStateBadge.st-failed,
+    [data-theme="light"] .syncStateBadge.st-source-err,
+    [data-theme="light"] .syncStateBadge.st-auth { background: #fcebeb; border-color: #e29d98; color: #8f241f }
+    [data-theme="light"] .syncAlertBox { background: #fdf6e9; border-color: #dfb46b; color: #7a4d07 }
+    [data-theme="light"] .syncAlertBox.isError { background: #fcebeb; border-color: #e29d98; color: #8f241f }
 
     /* === 11. Responsive Breakpoints & Touch Targets === */
     @media (min-width: 1061px) and (max-height: 900px) {
@@ -812,6 +947,7 @@
       .mark { width: 32px; height: 32px }
       .network { font-size: 12px }
       #clearClipboard span { display: none }
+      .topbar .syncPill { display: none }
       .topbar button { gap: 4px; padding: 5px }
       #logout { font-size: 13px; margin-left: 0; padding: 5px; gap: 5px }
       #logout .i { width: 16px }
@@ -1011,6 +1147,11 @@
     <symbol id="i-check" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12.2 2.4 2.4 4.8-5.2"/></symbol>
     <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2-2h5a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H6a2 2 0 0 1-2-2Z"/><path d="M20 6a2 2 0 0 0-2-2h-5a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h6a2 2 0 0 0 2-2Z"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9m-3 3 2.5 2.5M14.5 8.5 17 11"/></symbol>
+    <symbol id="i-sync-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.2 12.2 2.5 2.6 5.2-5.4"/></symbol>
+    <symbol id="i-sync-warn" viewBox="0 0 24 24"><path d="M12 3 2.8 19.2a1.2 1.2 0 0 0 1 1.8h16.4a1.2 1.2 0 0 0 1-1.8L12 3Z"/><path d="M12 9.5v4.5m0 3.2v.1"/></symbol>
+    <symbol id="i-sync-off" viewBox="0 0 24 24"><path d="M3 3 21 21"/><path d="M7.5 7.5A8 8 0 0 1 19 10m-2.5 6.5A8 8 0 0 1 5 14"/></symbol>
+    <symbol id="i-sync-pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/></symbol>
+    <symbol id="i-sync-unknown" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.5a2.5 2.5 0 1 1 3.7 2.2c-.8.4-1.3 1-1.3 1.8m0 3v.1"/></symbol>
   </svg>
   <header class="topbar">
     <div class="brand flex">
@@ -1023,6 +1164,10 @@
     </div>
     <div class="flex">
       <span id="network" class="network flex">检查连接</span>
+      <button type="button" id="syncPill" class="syncPill st-unknown" hidden aria-haspopup="dialog" aria-controls="syncDialog" title="查看双库同步状态">
+        <svg class="i" aria-hidden="true"><use id="syncPillIcon" href="#i-sync-unknown"/></svg>
+        <span id="syncPillText">本机状态未知</span>
+      </button>
       <button type="button" id="theme" class="icon" title="切换到浅色" aria-label="切换到浅色"><svg class="i" aria-hidden="true"><use href="#i-sun"/></svg></button>
       <button type="button" id="clearClipboard" class="flat" title="清空剪贴板" aria-label="清空剪贴板" hidden><svg class="i" aria-hidden="true"><use href="#i-erase"/></svg><span>清空剪贴板</span></button>
       <button type="button" id="lockScreen" class="flat" hidden><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg>锁屏</button>
@@ -1629,6 +1774,113 @@
       <button type="button" id="doneShortcuts" class="primary">知道了</button>
     </div>
   </dialog>
+  <dialog id="syncDialog" aria-labelledby="syncDialogTitle">
+    <div class="dialogHead flex between">
+      <h2 id="syncDialogTitle">双库同步状态</h2>
+      <button type="button" class="icon" id="closeSyncDialog" aria-label="关闭同步状态窗口"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="dialogBody">
+      <div class="syncOverview">
+        <div class="syncOverviewTop">
+          <span id="syncStateBadge" class="syncStateBadge st-unknown">
+            <svg class="i" aria-hidden="true"><use id="syncBadgeIcon" href="#i-sync-unknown"/></svg>
+            <span id="syncStateLabel">本机状态未知</span>
+          </span>
+          <span id="syncModeTag" class="syncModeTag">等待检查</span>
+        </div>
+        <p id="syncScopeSummary" class="muted"></p>
+        <p id="syncCoverageNote" class="small"></p>
+        <div class="syncMetaRow">
+          <span>最后检查：<strong id="syncLastCheck">尚未检查</strong></span>
+          <span>最后成功：<strong id="syncLastSuccess">尚未完成</strong></span>
+          <span>下次重试：<strong id="syncNextRetry">无</strong></span>
+        </div>
+      </div>
+      <div id="syncAlertBox" class="syncAlertBox" hidden></div>
+      <div class="syncDirGrid">
+        <section class="syncDirCard" aria-labelledby="syncL2cTitle">
+          <h3 id="syncL2cTitle"><span>本地 → 云端</span><span id="syncL2cBadge" class="small">本地记忆库 → 拾忆</span></h3>
+          <p id="syncL2cScope" class="syncDirScope"></p>
+          <p id="syncL2cCap" class="syncDirCap"></p>
+          <div id="syncL2cStats" class="syncStatsGrid"></div>
+          <div id="syncL2cTimes" class="syncDirTimes"></div>
+        </section>
+        <section class="syncDirCard" aria-labelledby="syncC2lTitle">
+          <h3 id="syncC2lTitle"><span>云端 → 本地</span><span id="syncC2lBadge" class="small">拾忆 → 本地记忆库</span></h3>
+          <p id="syncC2lScope" class="syncDirScope"></p>
+          <p id="syncC2lCap" class="syncDirCap"></p>
+          <div id="syncC2lStats" class="syncStatsGrid"></div>
+          <div id="syncC2lTimes" class="syncDirTimes"></div>
+        </section>
+      </div>
+      <div class="syncActionsBar">
+        <button type="button" id="syncScopeBtn">配置与预览范围</button>
+        <button type="button" id="syncDaemonBtn">启动后台</button>
+        <button type="button" id="syncNowBtn" class="primary">立即同步</button>
+        <button type="button" id="syncPauseBtn">暂停同步</button>
+        <button type="button" id="syncRetryBtn">仅重试失败项</button>
+        <button type="button" id="syncReviewBtn">查看差异与待确认</button>
+        <button type="button" id="syncRevokeBtn" class="flat danger" hidden>撤销授权</button>
+        <button type="button" id="syncRefreshBtn" class="flat">刷新状态</button>
+      </div>
+      <p id="syncControlHint" class="small" hidden></p>
+      <p id="syncError" class="error" role="alert"></p>
+      <div id="syncScopeSection" hidden>
+        <div class="flex between">
+          <h3>共享范围与首次授权（仅指定入口）</h3>
+          <button type="button" id="hideSyncScope" class="flat">收起</button>
+        </div>
+        <p class="small">拾忆以 GPT/Codex 云端记忆为主。按获准目录与结构化标记筛选（不宣称按客户端身份识别），拒绝与私密标记永远优先于目录规则。</p>
+        <div id="syncCfgBox" class="syncCfgGrid">
+          <div class="syncCfgField">
+            <label for="syncCfgLocalUrl">本机记忆服务地址</label>
+            <input id="syncCfgLocalUrl" type="text" autocomplete="off" placeholder="请填写已授权的回环服务地址和端口">
+          </div>
+          <div class="syncCfgField">
+            <label for="syncCfgInboxDir">专属共享收件箱目录</label>
+            <input id="syncCfgInboxDir" type="text" autocomplete="off" placeholder="填写本地共享收件箱目录路径">
+          </div>
+        </div>
+        <div class="syncActionsBar">
+          <button type="button" id="syncSaveCfgBtn" class="flat">保存连接与目录</button>
+          <span id="syncCfgStatus" class="small"></span>
+        </div>
+        <div class="syncScopeGrid">
+          <label class="syncCheckRow"><input type="checkbox" id="syncOptL2c" checked><span>启用 本地 → 云端（仅同步指定入口中允许共享的记录）</span></label>
+          <label class="syncCheckRow"><input type="checkbox" id="syncOptC2l" checked><span>启用 云端 → 本地（仅同步含授权标签的云端活跃记忆）</span></label>
+          <label class="syncCheckRow"><input type="checkbox" id="syncOptInbox"><span>包含专属共享收件箱（需在文件头明确写入 sync: allow，未标记不上传）</span></label>
+          <div class="syncCfgField">
+            <label for="syncOptCloudTags">云端共享标签（逗号分隔；留空则关闭云端到本地方向）</label>
+            <input id="syncOptCloudTags" type="text" autocomplete="off" value="共享同步">
+          </div>
+          <div class="syncCfgField">
+            <label>已登记的本地项目目录（默认全部不勾选，须带显式允许标记）</label>
+            <div id="syncOptProjects" class="syncProjList"></div>
+          </div>
+        </div>
+        <div class="syncActionsBar">
+          <button type="button" id="syncPreviewBtn">只读预览共享范围（零写入）</button>
+          <button type="button" id="syncApproveBtn" class="primary" disabled>确认授权所选范围</button>
+        </div>
+        <div id="syncPreviewBox" class="syncPreviewBox" hidden>
+          <p id="syncPreviewSummary" class="small"></p>
+          <div id="syncPreviewLocalList" class="syncPreviewList"></div>
+          <div id="syncPreviewCloudList" class="syncPreviewList"></div>
+        </div>
+      </div>
+      <div id="syncReviewSection" hidden>
+        <div class="flex between">
+          <h3>待确认与冲突对比</h3>
+          <button type="button" id="hideSyncReview" class="flat">收起</button>
+        </div>
+        <div id="syncReviewList"></div>
+      </div>
+    </div>
+    <div class="dialogFoot flex between">
+      <span class="small">状态摘要不含正文、标题、凭据或本机路径；锁屏立即隐藏详情。</span>
+      <button type="button" id="doneSyncDialog" class="flat">关闭</button>
+    </div>
+  </dialog>
   <div id="idleWarning" class="idleBanner" role="alert" hidden>
     <span id="idleWarningText"></span>
     <button type="button" id="extendSession" class="primary">继续使用</button>
@@ -1659,6 +1911,7 @@
       const selectedIds = new Map();
       let cachedTags = { active: null, archived: null };
       let oauthRequest = 0, oauthState = null, themeManual = false;
+      let syncRequest = 0, syncState = null, syncReviewItems = [], syncPollTimer = null, lastSyncAlertKey = "";
       const inlineFeedbackTimers = new Map();
       const inlineFeedbackIds = ["openingCopyFeedback", "openingPreviewFeedback", "extractCopyFeedback", "transferCopyFeedback", "auditCopyFeedback"];
       const EXTRACT_PROMPT = "请只根据当前对话和我提供的开场记忆包，提取新增或变化的长期偏好、目标、决定和已确认的进度。只输出一个标注 json 的 Markdown 代码块，内容为标准 JSON 数组，每项恰含 key、title、content、tags 和 pinned。key 使用简短稳定的英文标识，同一主题沿用原 key，合并仍然有效的信息，content 写成可独立理解的完整事实。title 为简短标题，tags 为字符串数组，pinned 为布尔值，非必要不置顶。不保留姓名、联系方式、账号、学号、证件、密钥、令牌、私人路径或聊天原文，不猜测，不执行工具操作，没有新增或变化时只在代码块内写 []。";
@@ -2090,6 +2343,33 @@
         ++transferRequest;
         ++oauthRequest;
         oauthState = null;
+        clearTimeout(syncPollTimer);
+        syncPollTimer = null;
+        ++syncRequest;
+        syncState = null;
+        syncReviewItems = [];
+        syncPreviewData = null;
+        syncSelectedProjects.clear();
+        syncSelectedLocalIds.clear();
+        syncSelectedCloudIds.clear();
+        lastSyncAlertKey = "";
+        $("syncPill").hidden = true;
+        $("syncPillText").textContent = "本机状态未知";
+        $("syncDialog").close();
+        $("syncScopeSection").hidden = true;
+        $("syncPreviewBox").hidden = true;
+        $("syncReviewSection").hidden = true;
+        $("syncAlertBox").hidden = true;
+        $("syncControlHint").hidden = true;
+        for (const id of ["syncScopeSummary", "syncCoverageNote", "syncAlertBox", "syncL2cScope", "syncL2cCap",
+          "syncL2cStats", "syncL2cTimes", "syncC2lScope", "syncC2lCap", "syncC2lStats", "syncC2lTimes",
+          "syncControlHint", "syncError", "syncReviewList", "syncOptProjects", "syncPreviewSummary",
+          "syncPreviewLocalList", "syncPreviewCloudList", "syncCfgStatus"]) {
+          $(id).replaceChildren();
+        }
+        $("syncLastCheck").textContent = "尚未检查";
+        $("syncLastSuccess").textContent = "尚未完成";
+        $("syncNextRetry").textContent = "无";
         sortOrder = "updated_desc";
         batchMode = false;
         selectedIds.clear();
@@ -2176,10 +2456,11 @@
           "sortOrder", "markdownToggle", "batchToggle", "batchSelectAll", "batchClear",
           "batchPin", "batchUnpin", "batchTag", "batchArchive", "batchRestore", "batchExit",
           "confirmBatchTag", "cancelBatchTag", "closeBatchTag", "pageJumpInput", "pageJumpBtn",
-          "refreshOAuth"]) {
+          "refreshOAuth", "syncRefreshBtn"]) {
           $(id).disabled = value;
         }
         $("revokeOAuth").disabled = value || !oauthState?.enabled || !oauthState?.total;
+        updateSyncActionButtons();
         for (const el of views) el.disabled = value;
         for (const id of ["title", "body", "tags", "batchTagInput", "profileBody", "relayFilter", "openingPack", "captureInput"]) $(id).readOnly = value;
         $("pinned").disabled = value;
@@ -2237,8 +2518,11 @@
           profile = result.profile;
           $("gate").hidden = true;
           $("clearClipboard").hidden = $("lockScreen").hidden = $("logout").hidden = $("desk").hidden = false;
+          $("syncPill").hidden = false;
           startIdleClock();
           switchTo("active");
+          scheduleSyncPoll();
+          void refreshSyncStatus(true);
         } catch (error) {
           if (error !== stale) lock(error.message);
         }
@@ -4379,6 +4663,597 @@
           renderOAuthGrants({ enabled: true, active_access: 0, active_refresh: 0, active_codes: 0, total: 0, max_expires: null });
           notify(n ? "已吊销全部云端 OAuth 授权（共 " + n + " 条），旧账号已立即失效" : "当前没有待吊销的云端授权");
         }, "transferError");
+      };
+
+      const syncClasses = ["st-synced", "st-oneway", "st-syncing", "st-pending", "st-conflict", "st-offline", "st-failed", "st-source-err", "st-paused", "st-stopped", "st-auth", "st-unconfigured", "st-unknown"];
+      let syncPreviewData = null;
+      const syncSelectedProjects = new Set();
+      const syncSelectedLocalIds = new Set();
+      const syncSelectedCloudIds = new Set();
+      function setSyncClass(el, activeClass) {
+        for (const cls of syncClasses) el.classList.toggle(cls, cls === activeClass);
+      }
+      function syncShortTime(iso) {
+        if (!iso) return "";
+        const d = new Date(iso);
+        if (!Number.isFinite(d.getTime())) return "";
+        return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+      }
+      function isSyncStale(data) {
+        if (!data || !data.available) return false;
+        if (data.stale) return true;
+        if (data.state === "unconfigured" || data.state === "paused" || data.state === "stopped" || data.state === "manual_synced") {
+          return false;
+        }
+        const ref = Date.parse(data.updated_at || data.server_received_at || "");
+        const limitMs = Math.max(30, Number(data.stale_after_sec) || 720) * 1000;
+        if (data.mode === "local_control" && !data.updated_at) return false;
+        return !Number.isFinite(ref) || (Date.now() - ref > limitMs);
+      }
+      function resolveSyncPresentation(data) {
+        if (!data || !data.available) {
+          return { state: "unknown", cls: "st-unknown", icon: "sync-unknown", pill: "本机状态未知", badge: "本机状态未知", stale: false };
+        }
+        const staleNow = isSyncStale(data);
+        if (staleNow) {
+          return { state: "unknown", cls: "st-unknown", icon: "sync-unknown", pill: "状态已过期", badge: "状态已过期 · 本机未核实", stale: true };
+        }
+        let state = data.state || "unknown";
+        const pendingN = Number(data.pending_count || 0);
+        const unconfN = Number(data.unconfirmed_count || 0);
+        const conflictN = Number(data.conflict_count || 0);
+        const failedN = Number(data.failed_count || 0);
+        const unverN = Number(data.unverified_count || 0);
+        const l2cEnabled = data.local_to_cloud ? data.local_to_cloud.enabled !== false : false;
+        const c2lEnabled = data.cloud_to_local ? data.cloud_to_local.enabled !== false : false;
+        const l2cDone = data.local_to_cloud ? Boolean(data.local_to_cloud.complete) : false;
+        const c2lDone = data.cloud_to_local ? Boolean(data.cloud_to_local.complete) : false;
+        const daemonRunning = data.daemon_running !== false;
+        // Guardrail: green 'synced' ONLY when bidirectional, active background daemon, complete, and zero issues.
+        if (state === "synced") {
+          if (data.paused) {
+            state = "paused";
+          } else if (conflictN > 0) {
+            state = "conflict";
+          } else if (failedN > 0) {
+            state = "failed";
+          } else if (pendingN > 0 || unconfN > 0 || unverN > 0) {
+            state = "pending";
+          } else if (!daemonRunning) {
+            state = data.run_mode === "manual" ? "manual_synced" : "stopped";
+          } else if (l2cEnabled !== c2lEnabled) {
+            state = "synced_one_way";
+          } else if (!l2cDone || !c2lDone) {
+            state = "unknown";
+          }
+        }
+        switch (state) {
+          case "synced": {
+            const hhmm = syncShortTime(data.last_success_at);
+            return { state, cls: "st-synced", icon: "sync-ok", pill: hhmm ? "已同步 · " + hhmm : "已同步", badge: hhmm ? "双向已同步 · " + hhmm : "双向已同步", stale: false };
+          }
+          case "synced_one_way": {
+            const hhmm = syncShortTime(data.last_success_at);
+            const dirLabel = l2cEnabled && !c2lEnabled ? "仅本地→云端" : "仅云端→本地";
+            return { state, cls: "st-oneway", icon: "sync-ok", pill: hhmm ? "单向同步 · " + hhmm : "单向已同步", badge: dirLabel + "完成" + (hhmm ? " · " + hhmm : ""), stale: false };
+          }
+          case "manual_synced": {
+            const hhmm = syncShortTime(data.last_success_at);
+            return { state, cls: "st-stopped", icon: "sync-pause", pill: "手动完成 · 后台未运行", badge: "本轮手动完成（后台未运行" + (hhmm ? " · " + hhmm : "") + "）", stale: false };
+          }
+          case "stopped": {
+            const hhmm = syncShortTime(data.last_success_at);
+            return { state, cls: "st-stopped", icon: "sync-pause", pill: "后台未运行", badge: hhmm ? "后台已停止 · 上次成功 " + hhmm : "后台同步未运行", stale: false };
+          }
+          case "source_unreadable":
+            return { state, cls: "st-source-err", icon: "sync-warn", pill: "目录不可访问", badge: "已选目录不可访问 · 无法核实", stale: false };
+          case "syncing":
+            return { state, cls: "st-syncing", icon: "refresh", pill: "同步中", badge: "正在同步…", stale: false };
+          case "pending": {
+            const count = pendingN > 0 ? pendingN : (unconfN + unverN);
+            const label = pendingN > 0 ? "待发送 " + count + " 条" : (count > 0 ? "待确认 " + count + " 条" : "等待同步");
+            return { state, cls: "st-pending", icon: "sync-warn", pill: label, badge: label, stale: false };
+          }
+          case "conflict": {
+            const n = Math.max(1, conflictN);
+            return { state, cls: "st-conflict", icon: "sync-warn", pill: "有 " + n + " 条冲突", badge: "有 " + n + " 条冲突待处理", stale: false };
+          }
+          case "offline":
+            return { state, cls: "st-offline", icon: "sync-off", pill: "离线 · 等待重试", badge: "离线 · 等待重试", stale: false };
+          case "auth_error":
+            return { state, cls: "st-auth", icon: "sync-warn", pill: "认证失效", badge: "认证失效 · 请重新连接", stale: false };
+          case "failed":
+            return { state, cls: "st-failed", icon: "sync-warn", pill: "同步失败", badge: failedN > 0 ? "同步失败（" + failedN + " 项）" : "同步未完整完成", stale: false };
+          case "paused":
+            return { state, cls: "st-paused", icon: "sync-pause", pill: "同步已暂停", badge: "同步已暂停", stale: false };
+          case "unconfigured":
+            return { state, cls: "st-unconfigured", icon: "sync-pause", pill: "尚未选择共享内容", badge: "尚未选择共享内容", stale: false };
+          default:
+            return { state: "unknown", cls: "st-unknown", icon: "sync-unknown", pill: "本机状态未知", badge: "本机状态未知", stale: false };
+        }
+      }
+      function updateSyncActionButtons() {
+        const canControl = Boolean(syncState && syncState.can_control);
+        const unconfigured = syncState?.state === "unconfigured";
+        const failedN = Number(syncState?.failed_count || 0);
+        const reviewN = Number(syncState?.conflict_count || 0) + Number(syncState?.unconfirmed_count || 0);
+        const paused = Boolean(syncState?.paused);
+        const daemonOn = Boolean(syncState?.daemon_running);
+        $("syncScopeBtn").disabled = busy || !canControl;
+        $("syncDaemonBtn").disabled = busy || !canControl || unconfigured;
+        $("syncDaemonBtn").textContent = daemonOn ? "停止后台" : "启动后台";
+        $("syncNowBtn").disabled = busy || !canControl || unconfigured;
+        $("syncPauseBtn").disabled = busy || !canControl || unconfigured;
+        $("syncPauseBtn").textContent = paused ? "恢复同步" : "暂停同步";
+        $("syncRetryBtn").disabled = busy || !canControl || failedN === 0;
+        $("syncReviewBtn").disabled = busy || !canControl;
+        $("syncReviewBtn").textContent = reviewN > 0 ? "查看差异与待确认 (" + reviewN + ")" : "查看差异与待确认";
+        $("syncRevokeBtn").hidden = !canControl || unconfigured;
+        $("syncRevokeBtn").disabled = busy || !canControl || unconfigured;
+        const hint = $("syncControlHint");
+        if (!canControl) {
+          hint.hidden = false;
+          hint.textContent = "当前处于云端只读摘要模式（未放宽 CSP 或暴露本机端口）。配置范围、立即同步、后台启停与冲突处理请在本机桌面控制台或同步程序中操作。";
+        } else {
+          hint.hidden = true;
+          hint.textContent = "";
+        }
+      }
+      function renderSyncDirection(dir, scopeEl, capEl, statsEl, timesEl, isLocalToCloud) {
+        if (!dir) {
+          scopeEl.textContent = "尚未收到该方向状态";
+          capEl.textContent = isLocalToCloud
+            ? "仅同步已授权入口中明确标记允许同步的记录。"
+            : "仅同步已授权标签的云端活跃记忆；已存在更新需确认。";
+          statsEl.replaceChildren();
+          timesEl.replaceChildren(node("span", "", "最后检查：尚未检查"), node("span", "", "最后成功：尚未完成"));
+          return;
+        }
+        scopeEl.textContent = dir.scope_label || "未选择共享范围";
+        capEl.textContent = dir.capability_note || "";
+        const rows = [
+          [isLocalToCloud ? "待发送" : "待拉取", Number(dir.pending_count || 0), dir.pending_count > 0 ? "hasWarn" : ""],
+          ["未确认", Number(dir.unconfirmed_count || 0), dir.unconfirmed_count > 0 ? "hasWarn" : ""],
+          ["冲突", Number(dir.conflict_count || 0), dir.conflict_count > 0 ? "hasErr" : ""],
+          ["失败", Number(dir.failed_count || 0), dir.failed_count > 0 ? "hasErr" : ""],
+          ["已排除", Number(dir.excluded_count || 0), ""],
+          ["待核实", Number(dir.unverified_count || 0), dir.unverified_count > 0 ? "hasWarn" : ""]
+        ];
+        statsEl.replaceChildren(...rows.map(([label, val, cls]) => {
+          const box = node("div", cls ? "syncStatItem " + cls : "syncStatItem");
+          box.append(node("span", "", label), node("b", "", String(val)));
+          return box;
+        }));
+        const timeRows = [
+          node("span", "", "最后检查：" + (dir.last_check_at ? date(dir.last_check_at, true) : "尚未检查")),
+          node("span", "", "最后成功：" + (dir.last_success_at ? date(dir.last_success_at, true) : "尚未完成"))
+        ];
+        if (dir.next_retry_at) timeRows.push(node("span", "", "下次重试：" + date(dir.next_retry_at, true)));
+        if (dir.error_message) timeRows.push(node("span", "error", dir.error_message));
+        timesEl.replaceChildren(...timeRows);
+      }
+      function renderSyncStatus(data, silent = true) {
+        syncState = data;
+        const pres = resolveSyncPresentation(data);
+        setSyncClass($("syncPill"), pres.cls);
+        $("syncPillIcon").setAttribute("href", "#i-" + pres.icon);
+        $("syncPillText").textContent = pres.pill;
+        $("syncPill").title = "双库同步状态：" + pres.badge + "（点击查看详情）";
+
+        setSyncClass($("syncStateBadge"), pres.cls);
+        $("syncBadgeIcon").setAttribute("href", "#i-" + pres.icon);
+        $("syncStateLabel").textContent = pres.badge;
+        $("syncModeTag").textContent = data?.can_control
+          ? "本机直连控制 · 仅同步指定入口"
+          : (data?.available ? (pres.stale ? "摘要已过期" : "云端授权摘要（只读）") : "本机未连接");
+        $("syncScopeSummary").textContent = data?.scope_summary || "尚未配置双向同步范围。";
+        $("syncCoverageNote").textContent = data?.coverage_note || "默认排除核心画像、历史聊天归档、附件、原始会话、工具日志与待办。";
+        $("syncLastCheck").textContent = data?.last_check_at ? date(data.last_check_at, true) : "尚未检查";
+        $("syncLastSuccess").textContent = data?.last_success_at ? date(data.last_success_at, true) : "尚未完成";
+        $("syncNextRetry").textContent = data?.next_retry_at ? date(data.next_retry_at, true) : "无";
+
+        const alertBox = $("syncAlertBox");
+        let alertText = "";
+        let isErr = false;
+        if (pres.stale) {
+          alertText = "上次同步检查已超过有效期（" + (data.updated_at ? date(data.updated_at, true) : "未知时间") + "），可能已退出或断连，当前绝不显示绿色已同步。请重新检查或确认后台同步程序运行状态。";
+        } else if (!data?.available) {
+          alertText = "当前无法识别本机同步程序。如需查看实时状态或执行同步，请在本机运行独立同步程序（python -m sync.daemon）或打开本机桌面控制台。";
+        } else if (pres.state === "source_unreadable") {
+          alertText = data.last_error_message || "已选本地目录不可访问或已移走，无法核实内容，已停止判定为已同步且绝不删除云端记录。";
+          isErr = true;
+        } else if (pres.state === "conflict") {
+          alertText = "存在 " + Number(data.conflict_count || 0) + " 条冲突或待确认更新。系统已保留双端版本，不会自动覆盖或重复追加。";
+          isErr = true;
+        } else if (pres.state === "manual_synced") {
+          alertText = "本轮手动同步已完成，但独立后台守护程序当前未运行；关闭页面后不会自动增量同步。如需持续后台同步，请点击「启动后台」或运行 python -m sync.daemon run。";
+        } else if (pres.state === "stopped") {
+          alertText = "后台同步程序当前未运行。点击「启动后台」或在本机运行 python -m sync.daemon run 后，关闭浏览器仍可持续同步。";
+        } else if (pres.state === "synced_one_way") {
+          alertText = "当前仅启用了单向同步，未开启完整双向同步，因此不显示双向绿色已同步状态。";
+        } else if (data.last_error_message) {
+          alertText = data.last_error_message;
+          isErr = pres.state === "failed" || pres.state === "auth_error";
+        }
+        alertBox.hidden = !alertText;
+        alertBox.textContent = alertText;
+        alertBox.classList.toggle("isError", isErr);
+
+        renderSyncDirection(data?.local_to_cloud, $("syncL2cScope"), $("syncL2cCap"), $("syncL2cStats"), $("syncL2cTimes"), true);
+        renderSyncDirection(data?.cloud_to_local, $("syncC2lScope"), $("syncC2lCap"), $("syncC2lStats"), $("syncC2lTimes"), false);
+        updateSyncActionButtons();
+
+        // Quiet on background success; notify once per distinct new failure or conflict.
+        if (pres.state === "synced" || pres.state === "synced_one_way") {
+          lastSyncAlertKey = "";
+        } else if ((pres.state === "syncing" || (pres.state === "unknown" && data?.daemon_running)) && secret) {
+          scheduleSyncPoll(1200);
+        } else if (silent && ["conflict", "failed", "auth_error", "offline", "source_unreadable"].includes(pres.state)) {
+          const alertKey = pres.state + ":" + (data?.conflict_count || 0) + ":" + (data?.failed_count || 0) + ":" + (data?.last_error_code || "");
+          if (alertKey !== lastSyncAlertKey) {
+            lastSyncAlertKey = alertKey;
+            notify("双库同步提示：" + pres.badge, true);
+          }
+        }
+      }
+      let lastSyncFetchAt = 0;
+      function scheduleSyncPoll(delayMs = 29000) {
+        clearTimeout(syncPollTimer);
+        syncPollTimer = null;
+        if (!secret) return;
+        const epoch = session;
+        const fast = delayMs < 29000;
+        syncPollTimer = setTimeout(async () => {
+          syncPollTimer = null;
+          if (!secret || epoch !== session) return;
+          if (fast || (!document.hidden && (Date.now() - lastSyncFetchAt >= 60000))) {
+            await refreshSyncStatus(true);
+          }
+          if (secret && epoch === session && !syncPollTimer) scheduleSyncPoll(29000);
+        }, delayMs);
+      }
+      async function refreshSyncStatus(silent = true) {
+        if (!secret) return;
+        const epoch = session;
+        const serial = ++syncRequest;
+        lastSyncFetchAt = Date.now();
+        try {
+          const info = await request("sync/status");
+          if (epoch !== session || serial !== syncRequest) return;
+          if (info?.isolated) {
+            clearTimeout(syncPollTimer);
+            $("syncPill").hidden = true;
+            $("syncDialog").close();
+            return;
+          }
+          renderSyncStatus(info, silent);
+          if (!silent) notify("已刷新双库同步状态");
+        } catch (error) {
+          if (error === stale || epoch !== session || serial !== syncRequest) return;
+          renderSyncStatus({ available: false, state: "unknown", can_control: false }, true);
+          if (!silent) $("syncError").textContent = error.message;
+        }
+      }
+      function renderSyncReviews(items) {
+        syncReviewItems = Array.isArray(items) ? items : [];
+        const host = $("syncReviewList");
+        if (!syncReviewItems.length) {
+          host.replaceChildren(node("p", "muted", "当前没有待确认或冲突条目。"));
+          return;
+        }
+        const cards = syncReviewItems.map(item => {
+          const card = node("article", "syncReviewCard");
+          const head = node("div", "syncReviewHead");
+          const title = (item.local?.title || item.cloud?.title || item.business_key || "未命名条目");
+          head.append(
+            node("strong", "", title),
+            node("span", "small", (item.kind === "append_only_update" ? "云端更新待确认（本地仅追加）" : item.kind === "conflict" ? "双向修改冲突" : "疑似重复待确认") + (item.business_key ? " · key: " + item.business_key : ""))
+          );
+          card.append(head, node("p", "small", item.reason_text || ""));
+
+          if (item.base?.content) {
+            const baseBox = node("div", "syncReviewPane");
+            baseBox.append(node("strong", "small", "上次同步确认版（Base）"), node("pre", "", item.base.content));
+            card.append(baseBox);
+          }
+          const grid = node("div", "syncReviewGrid");
+          const localPane = node("div", "syncReviewPane");
+          localPane.append(
+            node("strong", "small", "本地现版（本地记忆库）"),
+            node("pre", "", item.local?.content || "（无本地版本）")
+          );
+          const cloudPane = node("div", "syncReviewPane");
+          cloudPane.append(
+            node("strong", "small", "云端现版（拾忆）"),
+            node("pre", "", item.cloud?.content || "（无云端版本）")
+          );
+          grid.append(localPane, cloudPane);
+          card.append(grid);
+
+          if (item.local?.content && item.cloud?.content) {
+            card.append(buildHistoryDiffNode(item.local.content, item.cloud.content, ["对比方向：本地 → 云端"]));
+          }
+
+          const mergeWrap = node("div", "syncMergeBox");
+          mergeWrap.hidden = true;
+          const mergeTitle = node("input");
+          mergeTitle.type = "text";
+          mergeTitle.value = item.cloud?.title || item.local?.title || "";
+          mergeTitle.placeholder = "合并后的标题";
+          const mergeArea = node("textarea");
+          mergeArea.value = (item.cloud?.content || "") + (item.local?.content ? "\n\n---\n" + item.local.content : "");
+          const mergeCommit = action("提交手动合并", null, () => submitSyncResolve(item, "manual_merge", mergeTitle.value, mergeArea.value), "primary");
+          mergeWrap.append(node("label", "", "手动合并后将同步到双端（提交前自动重验版本）"), mergeTitle, mergeArea, mergeCommit);
+          card.append(mergeWrap);
+
+          const btns = node("div", "syncReviewActions");
+          if (item.kind === "append_only_update") {
+            btns.append(action("生成本地新版条目", null, () => submitSyncResolve(item, "create_new_local_version"), "primary"));
+          } else {
+            if (item.local && item.cloud) {
+              btns.append(
+                action("保留本地并更新云端", null, () => submitSyncResolve(item, "keep_local"), "primary"),
+                action("保留云端（本地新建新版）", null, () => submitSyncResolve(item, "keep_cloud")),
+                action("手动合并", null, () => { mergeWrap.hidden = !mergeWrap.hidden; })
+              );
+              if (item.kind === "suspected_duplicate") {
+                btns.append(action("关联为同一条", null, () => submitSyncResolve(item, "link_existing")));
+              }
+            }
+          }
+          btns.append(
+            action("排除此条", null, () => submitSyncResolve(item, "exclude"), "flat danger"),
+            action("暂缓", null, () => submitSyncResolve(item, "defer"), "flat")
+          );
+          card.append(btns);
+          return card;
+        });
+        host.replaceChildren(...cards);
+      }
+      async function loadSyncReviews() {
+        if (!secret || !syncState?.can_control) return;
+        $("syncError").textContent = "";
+        const data = await request("sync/review");
+        if (data?.status) renderSyncStatus(data.status, true);
+        renderSyncReviews(data?.items || []);
+        $("syncReviewSection").hidden = false;
+      }
+      async function submitSyncResolve(item, choice, mergedTitle = null, mergedContent = null) {
+        return write(async () => {
+          const payload = {
+            review_id: item.review_id,
+            choice,
+            expected_local_version: item.local?.version ?? null,
+            expected_cloud_updated_at: item.cloud?.updated_at ?? null
+          };
+          if (choice === "manual_merge") {
+            payload.merged_title = mergedTitle || "";
+            payload.merged_content = mergedContent || "";
+          }
+          const res = await request("sync/review/resolve", "POST", payload);
+          if (res?.status) renderSyncStatus(res.status, true);
+          await loadSyncReviews();
+          notify(choice === "defer" ? "已暂缓该条处理" : "已按你的选择完成处理");
+        }, "syncError");
+      }
+      function parseCloudTagsInput() {
+        return $("syncOptCloudTags").value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+      }
+      function renderSyncProjectChoices(names, enabled) {
+        const host = $("syncOptProjects");
+        syncSelectedProjects.clear();
+        const enabledSet = new Set(Array.isArray(enabled) ? enabled : []);
+        const list = Array.isArray(names) ? names : [];
+        if (!list.length) {
+          host.replaceChildren(node("span", "small", "当前未登记额外项目目录（默认仅在勾选专属收件箱后参与同步）。"));
+          return;
+        }
+        const rows = list.map(name => {
+          const row = node("label", "syncCheckRow");
+          const cb = node("input");
+          cb.type = "checkbox";
+          cb.checked = enabledSet.has(name);
+          if (cb.checked) syncSelectedProjects.add(name);
+          cb.onchange = () => {
+            if (cb.checked) syncSelectedProjects.add(name);
+            else syncSelectedProjects.delete(name);
+            syncPreviewData = null;
+            $("syncApproveBtn").disabled = true;
+          };
+          row.append(cb, node("span", "", name));
+          return row;
+        });
+        host.replaceChildren(...rows);
+      }
+      async function loadSyncConfigPanel() {
+        if (!secret || !syncState?.can_control) return;
+        try {
+          const cfg = await request("sync/config");
+          $("syncCfgLocalUrl").value = cfg.local_url || "";
+          $("syncCfgInboxDir").value = cfg.inbox_dir || "";
+          $("syncCfgStatus").textContent = cfg.configured ? "连接配置已就绪" : (cfg.config_error || "请填写本机目录后保存");
+          $("syncOptL2c").checked = cfg.enable_local_to_cloud !== false;
+          $("syncOptC2l").checked = cfg.enable_cloud_to_local !== false;
+          $("syncOptInbox").checked = Boolean(cfg.allow_inbox);
+          $("syncOptCloudTags").value = Array.isArray(cfg.cloud_share_tags) ? cfg.cloud_share_tags.join(", ") : "共享同步";
+          renderSyncProjectChoices(cfg.project_names || [], cfg.enabled_projects || []);
+        } catch (error) {
+          if (error !== stale) $("syncCfgStatus").textContent = error.message || "无法读取本机配置";
+        }
+      }
+      function renderSyncPreview(prev) {
+        syncPreviewData = prev;
+        syncSelectedLocalIds.clear();
+        syncSelectedCloudIds.clear();
+        $("syncPreviewBox").hidden = false;
+        const l2cC = prev?.counts?.local_to_cloud || {};
+        const c2lC = prev?.counts?.cloud_to_local || {};
+        const complete = Boolean(prev?.preview_complete);
+        $("syncPreviewSummary").textContent =
+          (complete ? "只读预览完成（零写入）。" : "预览不完整（" + (prev?.local_error || prev?.cloud_error || "扫描失败") + "），禁止确认授权。") +
+          " 本地→云端拟新增 " + (l2cC.to_create || 0) + " / 排除 " + (l2cC.excluded || 0) +
+          "；云端→本地拟新增 " + (c2lC.to_create || 0) + " / 排除 " + (c2lC.excluded || 0) +
+          "。未勾选的既有历史记录默认不补传。";
+        $("syncApproveBtn").disabled = !complete || !prev?.preview_token;
+
+        const buildCheckList = (hostId, heading, items, idKey, targetSet) => {
+          const host = $(hostId);
+          if (!items.length) {
+            host.replaceChildren(node("span", "small", heading + "：当前无待选历史记录。"));
+            return;
+          }
+          const children = [node("strong", "small", heading + "（默认全部不勾选，勾选后才补传）")];
+          for (const it of items) {
+            const row = node("label", "syncPreviewItem");
+            const cb = node("input");
+            cb.type = "checkbox";
+            cb.checked = false;
+            const idVal = it[idKey];
+            cb.onchange = () => {
+              if (cb.checked) targetSet.add(idVal);
+              else targetSet.delete(idVal);
+            };
+            const textWrap = node("span");
+            textWrap.append(
+              node("span", "", (it.title || it.business_key || idVal) + (it.project_id ? " [" + it.project_id + "]" : "")),
+              node("small", "", it.excerpt || "")
+            );
+            row.append(cb, textWrap);
+            children.push(row);
+          }
+          host.replaceChildren(...children);
+        };
+        buildCheckList("syncPreviewLocalList", "本地既有候选记录", prev?.items?.local_to_cloud || [], "local_id", syncSelectedLocalIds);
+        buildCheckList("syncPreviewCloudList", "云端既有候选记录", prev?.items?.cloud_to_local || [], "cloud_id", syncSelectedCloudIds);
+      }
+      for (const id of ["syncOptL2c", "syncOptC2l", "syncOptInbox", "syncOptCloudTags"]) {
+        $(id).onchange = () => {
+          syncPreviewData = null;
+          $("syncApproveBtn").disabled = true;
+        };
+      }
+      $("syncScopeBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        const opening = $("syncScopeSection").hidden;
+        $("syncScopeSection").hidden = !opening;
+        if (opening) loadSyncConfigPanel();
+      };
+      $("hideSyncScope").onclick = () => {
+        $("syncScopeSection").hidden = true;
+      };
+      $("syncSaveCfgBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        write(async () => {
+          const res = await request("sync/config", "POST", {
+            local_url: $("syncCfgLocalUrl").value.trim(),
+            inbox_dir: $("syncCfgInboxDir").value.trim()
+          });
+          if (res?.status) renderSyncStatus(res.status, true);
+          $("syncCfgStatus").textContent = res?.config?.configured ? "已保存连接配置" : (res?.config?.config_error || "已保存");
+          notify("已保存本机同步连接配置（尚未开启自动同步）");
+        }, "syncError");
+      };
+      $("syncPreviewBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        write(async () => {
+          const prev = await request("sync/preview", "POST", {
+            allow_inbox: $("syncOptInbox").checked,
+            enabled_projects: [...syncSelectedProjects],
+            cloud_share_tags: parseCloudTagsInput(),
+            enable_local_to_cloud: $("syncOptL2c").checked,
+            enable_cloud_to_local: $("syncOptC2l").checked
+          });
+          renderSyncPreview(prev);
+          notify("已完成只读共享范围预览（零写入）");
+        }, "syncError");
+      };
+      $("syncApproveBtn").onclick = () => {
+        if (!syncState?.can_control || !syncPreviewData?.preview_token) return;
+        write(async () => {
+          const res = await request("sync/approve", "POST", {
+            preview_token: syncPreviewData.preview_token,
+            allow_inbox: $("syncOptInbox").checked,
+            enabled_projects: [...syncSelectedProjects],
+            cloud_share_tags: parseCloudTagsInput(),
+            enable_local_to_cloud: $("syncOptL2c").checked,
+            enable_cloud_to_local: $("syncOptC2l").checked,
+            selected_history_local_ids: [...syncSelectedLocalIds],
+            selected_history_cloud_ids: [...syncSelectedCloudIds]
+          });
+          syncPreviewData = null;
+          $("syncApproveBtn").disabled = true;
+          $("syncPreviewBox").hidden = true;
+          $("syncScopeSection").hidden = true;
+          if (res?.status) renderSyncStatus(res.status, true);
+          notify("已确认共享范围；可点击「立即同步」或「启动后台」开始运行");
+        }, "syncError");
+      };
+      $("syncRevokeBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        if (!window.confirm("确定撤销当前同步授权吗？已排队的未发送任务将被取消，但双端已有记忆均会完整保留。")) return;
+        write(async () => {
+          const res = await request("sync/revoke", "POST", {});
+          if (res) renderSyncStatus(res, true);
+          notify("已撤销同步授权并取消待发队列");
+        }, "syncError");
+      };
+      $("syncDaemonBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        const stopping = Boolean(syncState?.daemon_running);
+        write(async () => {
+          const res = await request(stopping ? "sync/daemon/stop" : "sync/daemon/start", "POST", {});
+          if (res?.status) renderSyncStatus(res.status, true);
+          notify(stopping ? "已停止后台自动同步" : "已启动后台自动同步");
+        }, "syncError");
+      };
+      $("syncPill").onclick = () => {
+        if (!secret) return;
+        $("syncError").textContent = "";
+        $("syncDialog").showModal();
+        refreshSyncStatus(true).then(() => {
+          if (syncState?.can_control && syncState?.state === "unconfigured") {
+            $("syncScopeSection").hidden = false;
+            loadSyncConfigPanel();
+          }
+        });
+      };
+      $("closeSyncDialog").onclick = $("doneSyncDialog").onclick = () => {
+        $("syncDialog").close();
+      };
+      $("syncRefreshBtn").onclick = () => {
+        if (!busy) refreshSyncStatus(false);
+      };
+      $("syncNowBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        write(async () => {
+          const res = await request("sync/trigger", "POST", { mode: "now" });
+          if (res?.status) renderSyncStatus(res.status, true);
+          notify("已完成本轮双库同步检查");
+        }, "syncError");
+      };
+      $("syncRetryBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        write(async () => {
+          const res = await request("sync/trigger", "POST", { mode: "retry_failed" });
+          if (res?.status) renderSyncStatus(res.status, true);
+          notify("已完成失败项重试");
+        }, "syncError");
+      };
+      $("syncPauseBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        const pausing = !syncState.paused;
+        write(async () => {
+          const res = await request(pausing ? "sync/pause" : "sync/resume", "POST", {});
+          if (res) renderSyncStatus(res, true);
+          notify(pausing ? "已暂停后台自动同步" : "已恢复后台自动同步");
+        }, "syncError");
+      };
+      $("syncReviewBtn").onclick = () => {
+        if (!syncState?.can_control) return;
+        write(async () => { await loadSyncReviews(); }, "syncError");
+      };
+      $("hideSyncReview").onclick = () => {
+        $("syncReviewSection").hidden = true;
       };
       function downloadMarkdown(pack) {
         saveDownload(asMarkdown(pack.text), "拾忆换号包-" + timeSlug() + ".md");

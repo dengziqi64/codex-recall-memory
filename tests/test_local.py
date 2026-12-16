@@ -960,6 +960,151 @@ class LocalTests(unittest.TestCase):
         self.assertIn("prefers-color-scheme:light", text)
         self.assertNotIn("<script", text.lower())
 
+    def test_sync_status_summary_validation_and_stale_degradation(self):
+        self.request("/api/sync/status", auth=False, status=401)
+        init = self.request("/api/sync/status")
+        self.assertFalse(init["available"])
+        self.assertEqual(init["state"], "unknown")
+
+        now_iso = local.now()
+        payload = {
+            "schema_version": 1,
+            "state": "synced",
+            "mode": "summary",
+            "paused": False,
+            "pair_label": "本机测试对",
+            "scope_summary": "仅同步指定入口",
+            "updated_at": now_iso,
+            "stale_after_sec": 300,
+            "last_check_at": now_iso,
+            "last_success_at": now_iso,
+            "pending_count": 0,
+            "conflict_count": 0,
+            "failed_count": 0,
+            "local_to_cloud": {"scope_label": "收件箱", "complete": True, "pending_count": 0},
+            "cloud_to_local": {"scope_label": "共享标签", "complete": True, "pending_count": 0},
+        }
+        saved = self.request("/api/sync/status", payload, method="PUT")
+        self.assertTrue(saved["available"])
+        self.assertFalse(saved["stale"])
+        self.assertEqual(saved["state"], "synced")
+
+        # Reject private path or unknown fields
+        self.request("/api/sync/status", {**payload, "title": "forbidden"}, method="PUT", status=400)
+        self.request("/api/sync/status", {**payload, "scope_summary": "C:" + "\\Users\\demo\\x"}, method="PUT", status=400)
+
+        # Unmounted sync_bridge returns 501 on control routes
+        self.request("/api/sync/trigger", {"mode": "now"}, method="POST", status=501)
+        self.request("/api/sync/pause", {}, method="POST", status=501)
+
+    def test_sync_bridge_endpoints_control_and_review(self):
+        calls = {"trigger": 0, "paused": False}
+
+        class FakeBridge:
+            def get_status(self):
+                now_iso = local.now()
+                return {
+                    "schema_version": 1,
+                    "state": "paused" if calls["paused"] else "synced",
+                    "paused": calls["paused"],
+                    "pair_label": "桥接测试",
+                    "scope_summary": "仅同步指定入口",
+                    "updated_at": now_iso,
+                    "stale_after_sec": 600,
+                    "last_check_at": now_iso,
+                    "last_success_at": now_iso,
+                    "pending_count": 0,
+                    "conflict_count": 0,
+                    "failed_count": 0,
+                    "local_to_cloud": {"scope_label": "收件箱", "complete": True},
+                    "cloud_to_local": {"scope_label": "共享同步", "complete": True},
+                }
+
+            def trigger_now(self, *, retry_failed_only=False):
+                calls["trigger"] += 1
+                return {"ok": True, "retry_only": retry_failed_only, "status": self.get_status()}
+
+            def pause(self):
+                calls["paused"] = True
+                return self.get_status()
+
+            def resume(self):
+                calls["paused"] = False
+                return self.get_status()
+
+            def preview(self):
+                return {"read_only": True, "counts": {}}
+
+            def review_list(self):
+                return {"items": [], "status": self.get_status()}
+
+            def resolve_review(self, data):
+                return {"ok": True, "choice": data.get("choice"), "status": self.get_status()}
+
+        self.server.sync_bridge = FakeBridge()
+        try:
+            st = self.request("/api/sync/status")
+            self.assertTrue(st["can_control"])
+            self.assertEqual(st["mode"], "local_control")
+            self.assertEqual(st["state"], "synced")
+
+            paused = self.request("/api/sync/pause", {}, method="POST")
+            self.assertEqual(paused["state"], "paused")
+            resumed = self.request("/api/sync/resume", {}, method="POST")
+            self.assertEqual(resumed["state"], "synced")
+            trig = self.request("/api/sync/trigger", {"mode": "now"}, method="POST")
+            self.assertTrue(trig["ok"])
+            self.assertEqual(calls["trigger"], 1)
+            rev = self.request("/api/sync/review")
+            self.assertEqual(rev["items"], [])
+        finally:
+            self.server.sync_bridge = None
+
+    def test_real_local_sync_bridge_default_unconfigured_and_stale_preserved(self):
+        state_dir = self.root / "real_sync_state"
+        bridge = local.create_local_sync_bridge(
+            default_cloud_url=f"http://127.0.0.1:{self.server.server_port}",
+            default_cloud_key=self.key,
+            sync_state_dir=str(state_dir),
+        )
+        self.server.sync_bridge = bridge
+        try:
+            st = self.request("/api/sync/status")
+            self.assertTrue(st["available"])
+            self.assertTrue(st["can_control"])
+            self.assertEqual(st["mode"], "local_control")
+            self.assertEqual(st["state"], "unconfigured")
+            self.assertFalse(st["daemon_running"])
+
+            cfg = self.request("/api/sync/config")
+            self.assertFalse(cfg["configured"])
+            self.assertFalse(cfg["approved"])
+        finally:
+            bridge.close()
+            self.server.sync_bridge = None
+
+        # Verify wrap_local_status preserves stale=True and degrades expired synced status to unknown
+        class StaleBridge:
+            def get_status(self):
+                return {
+                    "schema_version": 1,
+                    "state": "synced",
+                    "stale": False,
+                    "daemon_running": True,
+                    "updated_at": "2020-01-01T00:00:00.000Z",
+                    "stale_after_sec": 120,
+                    "local_to_cloud": {"enabled": True, "complete": True},
+                    "cloud_to_local": {"enabled": True, "complete": True},
+                }
+
+        self.server.sync_bridge = StaleBridge()
+        try:
+            st_stale = self.request("/api/sync/status")
+            self.assertTrue(st_stale["stale"])
+            self.assertEqual(st_stale["state"], "unknown")
+        finally:
+            self.server.sync_bridge = None
+
 
 if __name__ == "__main__":
     unittest.main()

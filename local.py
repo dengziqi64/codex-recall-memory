@@ -25,7 +25,6 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_SOURCE = Path.home() / ".gemini" / "config" / "MEMORY.md"
 DEFAULT_DB = "private/local.sqlite3"
 ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
@@ -467,6 +466,198 @@ class Store:
             )
         return {"imported": imported, "skipped": len(items) - imported}
 
+    SYNC_STATUS_STATES = frozenset({
+        "synced", "synced_one_way", "manual_synced", "stopped", "source_unreadable",
+        "syncing", "pending", "conflict", "offline",
+        "failed", "paused", "auth_error", "unconfigured", "unknown",
+    })
+    SYNC_STATUS_KEYS = frozenset({
+        "schema_version", "state", "reported_state", "mode", "paused", "daemon_running", "run_mode", "stale",
+        "pair_label", "scope_summary",
+        "coverage_note", "updated_at", "stale_after_sec", "last_check_at", "last_success_at",
+        "next_retry_at", "pending_count", "unconfirmed_count", "conflict_count", "failed_count",
+        "excluded_count", "unverified_count", "last_error_code", "last_error_message",
+        "local_to_cloud", "cloud_to_local", "can_control", "capabilities",
+    })
+    SYNC_DIR_KEYS = frozenset({
+        "enabled", "scope_label", "capability_note", "last_check_at", "last_success_at",
+        "pending_count", "unconfirmed_count", "conflict_count", "failed_count",
+        "excluded_count", "unverified_count", "next_retry_at", "complete",
+        "error_code", "error_message",
+    })
+    SYNC_FORBIDDEN_RE = re.compile(
+        r"(?i)(?:[A-Z]:\\|file:///|/Users/|/home/|bearer\s+\S{8,}|sk-[A-Za-z0-9_-]{12,}|"
+        r"gh[pousr]_[A-Za-z0-9]{16,}|-----BEGIN|password\s*[:=]|memory_api_key)"
+    )
+    SYNC_ISO_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$")
+
+    def _sync_short(self, value, limit):
+        if value is None:
+            return ""
+        text = string(value, limit)
+        check(not self.SYNC_FORBIDDEN_RE.search(text), "状态摘要不得包含路径、正文或敏感凭据。")
+        return text
+
+    def _sync_stamp(self, value):
+        if value is None or value == "":
+            return None
+        check(isinstance(value, str) and bool(self.SYNC_ISO_RE.fullmatch(value)), "状态摘要时间戳格式无效。")
+        try:
+            datetime.fromisoformat(value[:-1] + "+00:00")
+        except ValueError:
+            raise ApiError(400, "invalid_input", "状态摘要时间戳无效。") from None
+        return value
+
+    def _sync_count(self, value, limit=1_000_000):
+        check(type(value) is int and 0 <= value <= limit, "状态摘要计数无效。")
+        return value
+
+    def _validate_sync_dir(self, raw):
+        check(isinstance(raw, dict), "方向同步摘要格式无效。")
+        check(set(raw.keys()) <= self.SYNC_DIR_KEYS, "方向同步摘要包含未允许字段。")
+        return {
+            "enabled": True if "enabled" not in raw else bool(raw.get("enabled")),
+            "scope_label": self._sync_short(raw.get("scope_label", ""), 120),
+            "capability_note": self._sync_short(raw.get("capability_note", ""), 120),
+            "last_check_at": self._sync_stamp(raw.get("last_check_at")),
+            "last_success_at": self._sync_stamp(raw.get("last_success_at")),
+            "pending_count": self._sync_count(raw.get("pending_count", 0)),
+            "unconfirmed_count": self._sync_count(raw.get("unconfirmed_count", 0)),
+            "conflict_count": self._sync_count(raw.get("conflict_count", 0)),
+            "failed_count": self._sync_count(raw.get("failed_count", 0)),
+            "excluded_count": self._sync_count(raw.get("excluded_count", 0)),
+            "unverified_count": self._sync_count(raw.get("unverified_count", 0)),
+            "next_retry_at": self._sync_stamp(raw.get("next_retry_at")),
+            "complete": bool(raw.get("complete", False)),
+            "error_code": self._sync_short(raw.get("error_code", ""), 64),
+            "error_message": self._sync_short(raw.get("error_message", ""), 160),
+        }
+
+    def _validate_sync_summary(self, raw):
+        check(isinstance(raw, dict), "同步状态摘要格式无效。")
+        check(set(raw.keys()) <= self.SYNC_STATUS_KEYS, "同步状态摘要包含未允许字段。")
+        state = raw.get("state")
+        check(isinstance(state, str) and state in self.SYNC_STATUS_STATES, "同步状态枚举无效。")
+        stale_after = self._sync_count(raw.get("stale_after_sec", 720), 86400)
+        check(stale_after >= 30, "状态过期阈值不能小于 30 秒。")
+        run_mode = "" if raw.get("run_mode") is None else str(raw.get("run_mode"))
+        check(run_mode in ("", "daemon", "manual"), "同步运行模式无效。")
+        caps = {}
+        if "capabilities" in raw and raw["capabilities"] is not None:
+            check(isinstance(raw["capabilities"], dict), "能力字段格式无效。")
+            allowed_caps = {"local_in_place_update", "local_full_list_api", "cloud_in_place_update"}
+            check(set(raw["capabilities"].keys()) <= allowed_caps, "能力字段包含未允许键。")
+            caps = {k: bool(v) for k, v in raw["capabilities"].items()}
+        updated_at = self._sync_stamp(raw.get("updated_at")) or now()
+        return {
+            "schema_version": 1,
+            "state": state,
+            "mode": "summary",
+            "paused": bool(raw.get("paused", False)),
+            "daemon_running": True if "daemon_running" not in raw else bool(raw.get("daemon_running")),
+            "run_mode": run_mode,
+            "pair_label": self._sync_short(raw.get("pair_label", ""), 80),
+            "scope_summary": self._sync_short(raw.get("scope_summary", ""), 160),
+            "coverage_note": self._sync_short(raw.get("coverage_note", ""), 200),
+            "updated_at": updated_at,
+            "stale_after_sec": stale_after,
+            "last_check_at": self._sync_stamp(raw.get("last_check_at")),
+            "last_success_at": self._sync_stamp(raw.get("last_success_at")),
+            "next_retry_at": self._sync_stamp(raw.get("next_retry_at")),
+            "pending_count": self._sync_count(raw.get("pending_count", 0)),
+            "unconfirmed_count": self._sync_count(raw.get("unconfirmed_count", 0)),
+            "conflict_count": self._sync_count(raw.get("conflict_count", 0)),
+            "failed_count": self._sync_count(raw.get("failed_count", 0)),
+            "excluded_count": self._sync_count(raw.get("excluded_count", 0)),
+            "unverified_count": self._sync_count(raw.get("unverified_count", 0)),
+            "last_error_code": self._sync_short(raw.get("last_error_code", ""), 64),
+            "last_error_message": self._sync_short(raw.get("last_error_message", ""), 180),
+            "local_to_cloud": self._validate_sync_dir(raw.get("local_to_cloud") or {}),
+            "cloud_to_local": self._validate_sync_dir(raw.get("cloud_to_local") or {}),
+            "can_control": False,
+            "capabilities": caps,
+        }
+
+    def _evaluate_sync_freshness(self, summary, received_at):
+        ref_str = summary.get("updated_at") or received_at
+        stale = bool(summary.get("stale", False))
+        if not stale:
+            if ref_str:
+                try:
+                    ref_dt = datetime.fromisoformat(ref_str[:-1] + "+00:00")
+                    limit_s = max(30, int(summary.get("stale_after_sec") or 720))
+                    stale = (datetime.now(timezone.utc) - ref_dt).total_seconds() > limit_s
+                except ValueError:
+                    stale = True
+            else:
+                stale = True
+        eff_state = "unknown" if stale else summary["state"]
+        if eff_state == "synced":
+            l2c = summary.get("local_to_cloud") or {}
+            c2l = summary.get("cloud_to_local") or {}
+            if summary.get("paused") or summary.get("daemon_running") is False or not l2c.get("complete") or not c2l.get("complete") or l2c.get("enabled") is False or c2l.get("enabled") is False:
+                eff_state = "paused" if summary.get("paused") else ("stopped" if summary.get("daemon_running") is False else "unknown")
+        return {
+            **summary,
+            "available": True,
+            "server_received_at": received_at,
+            "stale": stale,
+            "reported_state": summary["state"],
+            "state": eff_state,
+        }
+
+    def get_sync_status(self):
+        exists = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_status_summary'"
+        ).fetchone()
+        row = self.db.execute("SELECT payload,updated_at FROM sync_status_summary WHERE id=1").fetchone() if exists else None
+        if not row:
+            return {
+                "available": False,
+                "state": "unknown",
+                "reported_state": "unknown",
+                "mode": "summary",
+                "can_control": False,
+                "stale": False,
+                "paused": False,
+                "pair_label": "",
+                "scope_summary": "尚未收到本机同步程序的授权状态摘要",
+                "coverage_note": "云端网页无法直接访问本机服务；请在本机运行同步程序并开启授权状态摘要，或打开本机桌面控制台查看。",
+                "updated_at": None,
+                "stale_after_sec": 720,
+                "last_check_at": None,
+                "last_success_at": None,
+                "next_retry_at": None,
+                "pending_count": 0,
+                "unconfirmed_count": 0,
+                "conflict_count": 0,
+                "failed_count": 0,
+                "excluded_count": 0,
+                "unverified_count": 0,
+                "last_error_code": "",
+                "last_error_message": "",
+                "local_to_cloud": None,
+                "cloud_to_local": None,
+                "capabilities": {},
+            }
+        return self._evaluate_sync_freshness(json.loads(row["payload"]), row["updated_at"])
+
+    def put_sync_status(self, data):
+        clean = self._validate_sync_summary(data)
+        encoded = encode(clean)
+        check(len(encoded.encode("utf-8")) <= 8192, "同步状态摘要体积过大。")
+        received_at = now()
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS sync_status_summary ("
+            "id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        self.db.execute(
+            "INSERT INTO sync_status_summary(id,payload,updated_at) VALUES(1,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at",
+            (encoded, received_at),
+        )
+        return self._evaluate_sync_freshness(clean, received_at)
+
     def tool(self, name, args):
         check(isinstance(args, dict))
         if name == "bootstrap":
@@ -545,6 +736,10 @@ class Store:
             return snapshot
         if pair == ("POST", "/api/import"):
             return self.restore(data)
+        if pair == ("GET", "/api/sync/status"):
+            return self.get_sync_status()
+        if pair == ("PUT", "/api/sync/status"):
+            return self.put_sync_status(data)
         match = re.fullmatch(r"/api/memories/([^/]+)(/revisions)?", path)
         if match:
             if method == "DELETE" and not match[2]:
@@ -626,10 +821,11 @@ def database_path(path):
 
 
 class LocalServer(ThreadingHTTPServer):
-    def __init__(self, port, database, key):
+    def __init__(self, port, database, key, sync_bridge=None):
         self.database = database_path(database)
         self.database.parent.mkdir(parents=True, exist_ok=True)
         self.key = key
+        self.sync_bridge = sync_bridge
         self.ready = False
         self.schema_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), Handler)
@@ -763,6 +959,115 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/mcp" and exc.code == "invalid_json":
                 return self.reply(400, rpc_error(-32700, "无法解析 JSON。"))
             raise
+        if path.startswith("/api/sync/"):
+            if getattr(self.server, "recall_isolated", False):
+                if self.command == "GET" and path == "/api/sync/status":
+                    return self.reply(200, {"isolated": True, "can_control": False, "available": False})
+                raise ApiError(403, "sync_disabled", "独立模式未启用跨库同步。")
+            bridge = getattr(self.server, "sync_bridge", None)
+            if bridge is not None:
+                def wrap_local_status(raw_status):
+                    st = dict(raw_status or {})
+                    st["available"] = True
+                    reported = st.get("reported_state") or st.get("state") or "unknown"
+                    stale_flag = bool(st.get("stale", False))
+                    # Never fabricate freshness on read; verify staleness for synced states.
+                    if not stale_flag and st.get("state") in ("synced", "synced_one_way") and st.get("updated_at"):
+                        try:
+                            ref_dt = datetime.fromisoformat(str(st["updated_at"])[:-1] + "+00:00")
+                            limit_s = max(30, int(st.get("stale_after_sec") or 720))
+                            if (datetime.now(timezone.utc) - ref_dt).total_seconds() > limit_s:
+                                stale_flag = True
+                        except ValueError:
+                            stale_flag = True
+                    st["stale"] = stale_flag
+                    st["reported_state"] = reported
+                    if stale_flag and st.get("state") in ("synced", "synced_one_way"):
+                        st["state"] = "unknown"
+                    st["mode"] = "local_control"
+                    st["can_control"] = True
+                    return st
+
+                try:
+                    if self.command == "GET" and path == "/api/sync/status":
+                        return self.reply(200, wrap_local_status(bridge.get_status()))
+                    if self.command == "GET" and path == "/api/sync/config":
+                        if not hasattr(bridge, "get_config"):
+                            raise ApiError(501, "not_supported", "当前桥接未提供配置查询接口。")
+                        return self.reply(200, bridge.get_config())
+                    if self.command == "POST" and path == "/api/sync/config":
+                        check(isinstance(data, dict), "同步配置参数无效。")
+                        if not hasattr(bridge, "save_config"):
+                            raise ApiError(501, "not_supported", "当前桥接未提供配置保存接口。")
+                        out = dict(bridge.save_config(data))
+                        if "status" in out:
+                            out["status"] = wrap_local_status(out["status"])
+                        return self.reply(200, out)
+                    if self.command == "POST" and path == "/api/sync/trigger":
+                        mode = (data or {}).get("mode", "now")
+                        check(mode in ("now", "retry_failed"), "同步触发模式无效。")
+                        out = dict(bridge.trigger_now(retry_failed_only=(mode == "retry_failed")))
+                        if "status" in out:
+                            out["status"] = wrap_local_status(out["status"])
+                        return self.reply(200, out)
+                    if self.command == "POST" and path == "/api/sync/pause":
+                        return self.reply(200, wrap_local_status(bridge.pause()))
+                    if self.command == "POST" and path == "/api/sync/resume":
+                        return self.reply(200, wrap_local_status(bridge.resume()))
+                    if self.command == "GET" and path == "/api/sync/preview":
+                        return self.reply(200, bridge.preview())
+                    if self.command == "POST" and path == "/api/sync/preview":
+                        check(data is None or isinstance(data, dict), "预览参数无效。")
+                        return self.reply(200, bridge.preview(data or {}))
+                    if self.command == "POST" and path == "/api/sync/approve":
+                        check(isinstance(data, dict), "授权范围参数无效。")
+                        if not hasattr(bridge, "approve"):
+                            raise ApiError(501, "not_supported", "当前桥接未提供范围授权接口。")
+                        out = dict(bridge.approve(data))
+                        if "status" in out:
+                            out["status"] = wrap_local_status(out["status"])
+                        return self.reply(200, out)
+                    if self.command == "POST" and path == "/api/sync/revoke":
+                        if not hasattr(bridge, "revoke"):
+                            raise ApiError(501, "not_supported", "当前桥接未提供撤销授权接口。")
+                        return self.reply(200, wrap_local_status(bridge.revoke()))
+                    if self.command == "POST" and path == "/api/sync/daemon/start":
+                        if not hasattr(bridge, "start_daemon"):
+                            raise ApiError(501, "not_supported", "当前桥接未提供后台启动接口。")
+                        out = dict(bridge.start_daemon())
+                        if "status" in out:
+                            out["status"] = wrap_local_status(out["status"])
+                        return self.reply(200, out)
+                    if self.command == "POST" and path == "/api/sync/daemon/stop":
+                        if not hasattr(bridge, "stop_daemon"):
+                            raise ApiError(501, "not_supported", "当前桥接未提供后台停止接口。")
+                        out = dict(bridge.stop_daemon())
+                        if "status" in out:
+                            out["status"] = wrap_local_status(out["status"])
+                        return self.reply(200, out)
+                    if self.command == "GET" and path == "/api/sync/review":
+                        out = dict(bridge.review_list())
+                        if "status" in out:
+                            out["status"] = wrap_local_status(out["status"])
+                        return self.reply(200, out)
+                    if self.command == "POST" and path == "/api/sync/review/resolve":
+                        check(isinstance(data, dict), "冲突处理参数无效。")
+                        out = dict(bridge.resolve_review(data))
+                        if "status" in out:
+                            out["status"] = wrap_local_status(out["status"])
+                        return self.reply(200, out)
+                except ApiError:
+                    raise
+                except ValueError as exc:
+                    raise ApiError(400, "invalid_input", str(exc)) from None
+                except Exception as exc:
+                    code = getattr(exc, "code", "")
+                    status_code = getattr(exc, "status", 0)
+                    if status_code == 409 or str(code).startswith("version_changed"):
+                        raise ApiError(409, "conflict", str(exc)) from None
+                    raise ApiError(500, "sync_error", str(exc)) from None
+            elif path != "/api/sync/status":
+                raise ApiError(501, "sync_bridge_unavailable", "当前控制台未连接本机同步程序，请在本机同步控制台操作。")
         with closing(sqlite3.connect(self.server.database, timeout=10)) as db, db:
             self.server.open_schema(db)
             read_only = self.command == "GET" or (self.command == "POST" and path == "/api/lookup")
@@ -1046,22 +1351,97 @@ def read_key():
             raise ValueError("当前终端不支持隐藏输入。请换用交互终端或安全设置 MEMORY_API_KEY。") from None
 
 
-def serve(port, database):
+def create_local_sync_bridge(
+    *,
+    default_cloud_url="",
+    default_cloud_key="",
+    sync_state_dir=None,
+    cloud_url=None,
+    local_url=None,
+    local_token_path=None,
+    local_token_header=None,
+    inbox_dir=None,
+    receive_dir=None,
+    project_dirs=None,
+    sync_interval=None,
+):
+    from sync.daemon import LocalSyncBridge
+    overrides = {}
+    if cloud_url:
+        overrides["cloud_url"] = cloud_url
+    if local_url:
+        overrides["local_url"] = local_url
+    if local_token_path:
+        overrides["local_token_path"] = local_token_path
+    if local_token_header:
+        overrides["local_token_header"] = local_token_header
+    if inbox_dir:
+        overrides["inbox_dir"] = inbox_dir
+    if receive_dir:
+        overrides["receive_dir"] = receive_dir
+    if project_dirs:
+        overrides["project_dirs"] = dict(project_dirs)
+    if sync_interval:
+        overrides["interval_sec"] = int(sync_interval)
+    return LocalSyncBridge(
+        state_dir=Path(sync_state_dir) if sync_state_dir else None,
+        default_cloud_url=default_cloud_url,
+        default_cloud_key=default_cloud_key,
+        initial_overrides=overrides,
+    )
+
+
+def serve(
+    port,
+    database,
+    *,
+    sync_state_dir=None,
+    cloud_url=None,
+    local_url=None,
+    local_token_path=None,
+    local_token_header=None,
+    inbox_dir=None,
+    receive_dir=None,
+    project_dirs=None,
+    sync_interval=None,
+):
     key = os.environ.get("MEMORY_API_KEY")
     generated = key is None
     if generated:
         key = secrets.token_urlsafe(32)
+    bridge = None
     with LocalServer(port, database, key) as server:
-        print(f"本机控制台  http://127.0.0.1:{server.server_port}/")
-        if generated:
-            print("本次访问密钥仅显示在这里，重启后会更换，已存数据保留。")
-            print(key)
-        elif not configured(key):
-            print("MEMORY_API_KEY 无效，数据接口已锁定。请改为 32 至 512 位、无空格的 ASCII 密钥。")
-        else:
-            print("正在使用环境变量 MEMORY_API_KEY。")
-        print("按 Ctrl+C 停止服务。", flush=True)
-        server.serve_forever()
+        server.recall_isolated = not bool(local_url)
+        if local_url:
+            bridge = create_local_sync_bridge(
+                default_cloud_url=f"http://127.0.0.1:{server.server_port}",
+                default_cloud_key=key,
+                sync_state_dir=sync_state_dir,
+                cloud_url=cloud_url,
+                local_url=local_url,
+                local_token_path=local_token_path,
+                local_token_header=local_token_header,
+                inbox_dir=inbox_dir,
+                receive_dir=receive_dir,
+                project_dirs=project_dirs,
+                sync_interval=sync_interval,
+            )
+        server.sync_bridge = bridge
+        try:
+            print(f"本机控制台  http://127.0.0.1:{server.server_port}/")
+            if generated:
+                print("本次访问密钥仅显示在这里，重启后会更换，已存数据保留。")
+                print(key)
+            elif not configured(key):
+                print("MEMORY_API_KEY 无效，数据接口已锁定。请改为 32 至 512 位、无空格的 ASCII 密钥。")
+            else:
+                print("正在使用环境变量 MEMORY_API_KEY。")
+            print("已启用可选同步面板，首次使用需预览并授权。" if bridge else "独立模式，未连接外部记忆库。")
+            print("按 Ctrl+C 停止服务。", flush=True)
+            server.serve_forever()
+        finally:
+            if bridge is not None:
+                bridge.close()
 
 
 def main(argv=None):
@@ -1070,6 +1450,15 @@ def main(argv=None):
     server = subs.add_parser("serve", help="在本机启动控制台、REST 和 MCP")
     server.add_argument("--port", type=int, default=8787, help="回环端口，默认 8787")
     server.add_argument("--db", default=DEFAULT_DB, help="项目内 private 目录下的 SQLite 文件")
+    server.add_argument("--sync-state-dir", help="可选：双库同步状态目录（默认 %LOCALAPPDATA%\\RecallSync）")
+    server.add_argument("--sync-cloud-url", help="可选：双库同步目标拾忆地址（默认当前本机控制台）")
+    server.add_argument("--local-url", help="可选的本机回环服务地址，省略则独立运行")
+    server.add_argument("--local-token-path", help="可选：本机记忆服务认证令牌文件")
+    server.add_argument("--local-token-header", help="可选：本机记忆服务认证请求头名称")
+    server.add_argument("--inbox-dir", help="可选：专属共享收件箱目录")
+    server.add_argument("--receive-dir", help="可选：云端同步到本地接收目录")
+    server.add_argument("--project-dir", action="append", default=[], help="可选本地项目目录映射：name=path")
+    server.add_argument("--sync-interval", type=int, default=300, help="可选后台同步周期（秒，默认 300）")
     for name, description in [("sanitize", "从固定事实白名单生成脱敏包"),
                               ("push", "从源文件重新生成脱敏包并确认推送"),
                               ("pull", "将完整 JSON 与 Markdown 备份到本地"),
@@ -1077,7 +1466,7 @@ def main(argv=None):
                               ("sync-down", "先备份远端快照，再合并到本机 SQLite 库")]:
         command = subs.add_parser(name, help=description)
         if name in ("sanitize", "push"):
-            command.add_argument("--source", type=Path, default=DEFAULT_SOURCE, help="UTF-8 编码的 MEMORY.md")
+            command.add_argument("--source", type=Path, help="须明确指定本人选择的 UTF-8 文件")
         if name in ("sync-up", "sync-down"):
             command.add_argument("--db", default=DEFAULT_DB, help="项目内 SQLite 文件，默认 private/local.sqlite3")
         if name != "sanitize":
@@ -1089,8 +1478,28 @@ def main(argv=None):
     if args.action == "serve":
         if not 0 <= args.port <= 65535:
             raise ValueError("端口范围为 0 至 65535。")
-        return serve(args.port, args.db)
+        proj_dirs = {}
+        for item in args.project_dir or []:
+            if "=" not in item:
+                raise ValueError("--project-dir 格式应为 项目名=目录路径。")
+            p_name, p_path = item.split("=", 1)
+            proj_dirs[p_name.strip()] = p_path.strip()
+        return serve(
+            args.port,
+            args.db,
+            sync_state_dir=args.sync_state_dir,
+            cloud_url=args.sync_cloud_url,
+            local_url=args.local_url,
+            local_token_path=args.local_token_path,
+            local_token_header=args.local_token_header,
+            inbox_dir=args.inbox_dir,
+            receive_dir=args.receive_dir,
+            project_dirs=proj_dirs or None,
+            sync_interval=args.sync_interval,
+        )
     if args.action == "sanitize":
+        if not args.source:
+            parser.error("请通过 --source 指定输入文件。")
         return write_pair("private/sanitized", sanitize(args.source))
     validate_proxy(args.proxy)
     origin = origin_of(args.url)
@@ -1098,6 +1507,8 @@ def main(argv=None):
         database = database_path(args.db)
     outgoing = None
     if args.action == "push":
+        if not args.source:
+            parser.error("请通过 --source 指定输入文件。")
         outgoing = sanitize(args.source)
         print(json.dumps(outgoing, ensure_ascii=False, indent=2))
         print("以上由关键词匹配生成，可能存在误判。请核对每条内容及目标服务。")

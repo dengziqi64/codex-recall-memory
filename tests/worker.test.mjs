@@ -1322,12 +1322,14 @@ async function loggedConsole(server = service()) {
 
 async function mediaFixture() {
   const {context,ids} = await loggedConsole();
+  // Finish login requests before replacing fetch and measuring media cancellation.
+  await until(() => context.window.pendingCount() === 0);
   const bytes = Buffer.from('mock');
   const file = {shard:0,parts:1,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
   const delays = [], progress = [];
   const {window} = context;
   context.setTimeout = (fn,ms) => {
-    if (ms===30000) return setTimeout(fn,ms).unref();
+    if (ms===30000 || ms===29000) return setTimeout(fn,ms).unref();
     delays.push(ms);
     return setTimeout(fn,0);
   };
@@ -1393,17 +1395,32 @@ test('External cancellation is silent during fetch and backoff, logout cancels q
 });
 
 test('Internal timeout retries only media GET',async () => {
-  const {run,context,bytes} = await mediaFixture();
+  const {run,context,ids,bytes} = await mediaFixture();
   let calls = 0;
-  context.setTimeout = fn=>setTimeout(fn,0);
+  const timers = new Set();
+  const origClear = context.clearTimeout;
+  context.clearTimeout = id => { timers.delete(id); return origClear(id); };
+  context.setTimeout = (fn,ms) => {
+    const id = ms===29000
+      ? setTimeout(fn,ms).unref()
+      : setTimeout(() => { timers.delete(id); fn(); }, 0);
+    timers.add(id);
+    return id;
+  };
   context.fetch = async (_, {signal}) => {
     if (++calls===1) return new Promise((resolve,reject)=>{
       signal.addEventListener('abort',()=>reject(new Error('timeout')),{once:true});
     });
     return new Response(bytes);
   };
-  assert.deepEqual(Buffer.from(await run()),bytes);
-  assert.equal(calls,2);
+  try {
+    assert.deepEqual(Buffer.from(await run()),bytes);
+    assert.equal(calls,2);
+  } finally {
+    ids.lockScreen.click();
+    for (const id of timers) origClear(id);
+    timers.clear();
+  }
 });
 
 test('Tag and empty search use one request each and keep the archive query',async () => {
@@ -4086,4 +4103,159 @@ test('Round 6 #6: Theme meta sync, page jump and N/Esc/? keyboard shortcuts', as
   ids.query.value = '翻页样例 1';
   events.keydown({ key: 'Escape', target: ids.query, preventDefault() {} });
   assert.equal(ids.query.value, '');
+});
+
+test('Round 7 #1: /api/sync/status enforces master-key auth, strict privacy schema and stale expiration', async () => {
+  const { call, ok } = service({ ENABLE_OAUTH: '1' });
+  assert.equal((await call('/api/sync/status', 'GET', undefined, null)).status, 401);
+  assert.equal((await call('/api/sync/status', 'PUT', { state: 'synced' }, null)).status, 401);
+
+  const init = await ok('/api/sync/status');
+  assert.equal(init.available, false);
+  assert.equal(init.state, 'unknown');
+  assert.equal(init.can_control, false);
+
+  const nowIso = new Date().toISOString();
+  const validPayload = {
+    schema_version: 1,
+    state: 'synced',
+    mode: 'summary',
+    paused: false,
+    pair_label: '本机同步测试',
+    scope_summary: '仅同步指定入口与共享标签',
+    coverage_note: '不覆盖未授权目录与原始会话',
+    updated_at: nowIso,
+    stale_after_sec: 300,
+    last_check_at: nowIso,
+    last_success_at: nowIso,
+    pending_count: 0,
+    unconfirmed_count: 0,
+    conflict_count: 0,
+    failed_count: 0,
+    excluded_count: 2,
+    unverified_count: 0,
+    local_to_cloud: { scope_label: '专属收件箱', complete: true, last_check_at: nowIso, last_success_at: nowIso, pending_count: 0 },
+    cloud_to_local: { scope_label: '共享同步标签', complete: true, last_check_at: nowIso, last_success_at: nowIso, pending_count: 0 },
+    capabilities: { local_in_place_update: false, local_full_list_api: false, cloud_in_place_update: true }
+  };
+  const saved = await ok('/api/sync/status', 'PUT', validPayload);
+  assert.equal(saved.available, true);
+  assert.equal(saved.stale, false);
+  assert.equal(saved.state, 'synced');
+  assert.equal(saved.can_control, false);
+
+  // Reject unknown fields (body/title) and private paths or secrets
+  assert.equal((await call('/api/sync/status', 'PUT', { ...validPayload, content: 'forbidden' })).status, 400);
+  assert.equal((await call('/api/sync/status', 'PUT', { ...validPayload, scope_summary: 'C:' + '\\Users\\alice\\secret' })).status, 400);
+
+  // Stale heartbeat MUST degrade to unknown and never show green synced
+  const oldIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  await ok('/api/sync/status', 'PUT', { ...validPayload, updated_at: oldIso, stale_after_sec: 120 });
+  const staleRes = await ok('/api/sync/status');
+  assert.equal(staleRes.stale, true);
+  assert.equal(staleRes.state, 'unknown');
+  assert.equal(staleRes.reported_state, 'synced');
+
+  // /api/export must not be polluted by sync_status_summary
+  const exported = await ok('/api/export');
+  assert.equal(exported.memories.length, 0);
+});
+
+test('Round 7 #2: Desktop sync status pill guards against false green, notifies once on conflict and clears on lock', async () => {
+  const server = service();
+  const { ok } = server;
+  const nowIso = new Date().toISOString();
+
+  // Publish synced summary
+  const syncedSummary = {
+    schema_version: 1,
+    state: 'synced',
+    mode: 'summary',
+    paused: false,
+    pair_label: '隔离测试对',
+    scope_summary: '仅同步指定入口',
+    updated_at: nowIso,
+    stale_after_sec: 600,
+    last_check_at: nowIso,
+    last_success_at: nowIso,
+    pending_count: 0,
+    unconfirmed_count: 0,
+    conflict_count: 0,
+    failed_count: 0,
+    local_to_cloud: { scope_label: '收件箱', complete: true, last_check_at: nowIso, last_success_at: nowIso, pending_count: 0 },
+    cloud_to_local: { scope_label: '共享同步', complete: true, last_check_at: nowIso, last_success_at: nowIso, pending_count: 0 }
+  };
+  await ok('/api/sync/status', 'PUT', syncedSummary);
+
+  const { ids } = await loggedConsole(server);
+  assert.equal(ids.syncPill.hidden, false);
+  assert.match(ids.syncPillText.textContent, /^已同步 · \d\d:\d\d$/);
+  assert.equal(ids.syncPill.classList.contains('st-synced'), true);
+  // Background synced load must be quiet (no toast spam)
+  assert.equal(ids.toast.hidden, true);
+
+  // Open detail dialog -> read-only summary mode disables local-only write controls
+  ids.syncPill.click();
+  assert.equal(ids.syncDialog.open, true);
+  assert.equal(ids.syncNowBtn.disabled, true);
+  assert.equal(ids.syncControlHint.hidden, false);
+
+  // Publish conflict summary -> pill shows conflict, notifies ONCE
+  await ok('/api/sync/status', 'PUT', {
+    ...syncedSummary,
+    state: 'conflict',
+    conflict_count: 2,
+    local_to_cloud: { ...syncedSummary.local_to_cloud, conflict_count: 2 }
+  });
+  await ids.syncRefreshBtn.click();
+  await until(() => ids.syncPillText.textContent === '有 2 条冲突');
+  assert.equal(ids.syncPill.classList.contains('st-conflict'), true);
+
+  // Publish partial-only status claiming 'synced' -> guardrail refuses false green!
+  await ok('/api/sync/status', 'PUT', {
+    ...syncedSummary,
+    state: 'synced',
+    cloud_to_local: { ...syncedSummary.cloud_to_local, complete: false }
+  });
+  await ids.syncRefreshBtn.click();
+  await until(() => ids.syncPill.classList.contains('st-synced') === false);
+  assert.ok(!ids.syncPillText.textContent.startsWith('已同步'));
+
+  // Daemon stopped / one-way / source_unreadable MUST NEVER display green st-synced!
+  await ok('/api/sync/status', 'PUT', {
+    ...syncedSummary,
+    state: 'synced',
+    daemon_running: false,
+    run_mode: 'manual'
+  });
+  await ids.syncRefreshBtn.click();
+  await until(() => ids.syncPill.classList.contains('st-stopped'));
+  assert.equal(ids.syncPill.classList.contains('st-synced'), false);
+
+  await ok('/api/sync/status', 'PUT', {
+    ...syncedSummary,
+    state: 'synced_one_way',
+    cloud_to_local: { ...syncedSummary.cloud_to_local, enabled: false, complete: false }
+  });
+  await ids.syncRefreshBtn.click();
+  await until(() => ids.syncPill.classList.contains('st-oneway'));
+  assert.equal(ids.syncPill.classList.contains('st-synced'), false);
+
+  await ok('/api/sync/status', 'PUT', {
+    ...syncedSummary,
+    state: 'source_unreadable',
+    last_error_code: 'local_source_inaccessible',
+    last_error_message: '已选本地目录不可访问'
+  });
+  await ids.syncRefreshBtn.click();
+  await until(() => ids.syncPillText.textContent === '目录不可访问');
+  assert.equal(ids.syncPill.classList.contains('st-synced'), false);
+
+  // Lock screen MUST immediately hide pill, close sync dialog and clear detail content
+  ids.lockScreen.click();
+  assert.equal(ids.syncPill.hidden, true);
+  assert.equal(ids.syncDialog.open, false);
+  assert.equal(ids.syncScopeSummary.textContent, '');
+  assert.equal(ids.syncReviewList.textContent, '');
+  assert.equal(ids.syncScopeSection.hidden, true);
 });

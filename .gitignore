@@ -9,3 +9,17 @@ __pycache__/
 .verify/
 .recall-check-*/
 .recall-test-*/
+.recall-sync-state/
+*.dpapi
+daemon.lock
+
+# Local-only sync data and credentials
+sync/private_adapter.py
+sync_config.json
+sync_state.sqlite3*
+shared_inbox/
+*.token
+*.pem
+*.key
+*.log
+backups/
