@@ -811,6 +811,155 @@ class LocalTests(unittest.TestCase):
             self.assertIs(files[0].get("downloadable"), False)
         self.request("/api/media/0/" + ("0" * 64) + "/0", status=404)
 
+    def test_transcript_counts_group_filter_and_exclude_pinned_contract(self):
+        prefix = "chatlog_abcdef0123456789"
+        stamp = "2026-12-16T02:00:00.000Z"
+        rows = [
+            {"id": prefix + "_9999", "content": "首片开头", "updated_at": stamp, "deleted_at": stamp},
+            {"id": prefix + "_9998", "content": "末片结论", "updated_at": stamp, "deleted_at": None},
+            {"id": "pin-a", "content": "置顶甲", "pinned": True, "updated_at": "2026-12-16T01:00:00.000Z"},
+            {"id": "norm-a", "content": "普通甲", "pinned": False, "updated_at": "2026-12-16T01:00:00.000Z"},
+            {"id": "norm-b", "content": "普通乙", "pinned": False, "updated_at": "2026-12-16T01:00:00.000Z"},
+        ]
+        self.request("/api/import", {"memories": rows})
+        tr = self.request("/api/memories?archived=1&transcript=" + prefix)
+        self.assertEqual(tr["total"], 1)
+        self.assertEqual(tr["transcript_counts"], {"active": 1, "archived": 1})
+        grp = self.request("/api/memories?archived=0&group=" + prefix)
+        self.assertEqual([item["id"] for item in grp["items"]], [prefix + "_9998"])
+        self.request("/api/memories?group=bad", status=400)
+        self.request("/api/memories?archived=1&transcript=" + prefix + "&group=" + prefix, status=400)
+        self.request("/api/memories?pinned=1&exclude_pinned=1", status=400)
+        unpinned = self.request("/api/memories?exclude_pinned=1&limit=10")
+        self.assertEqual(unpinned["total"], 3)
+        self.assertTrue(all(not item["pinned"] for item in unpinned["items"]))
+        self.assertEqual([item["id"] for item in unpinned["items"]], [prefix + "_9998", "norm-b", "norm-a"])
+        for extra_arg in ({"group": prefix}, {"exclude_pinned": True}):
+            err = self.request("/mcp", {
+                "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+                "params": {"name": "searchMemories", "arguments": extra_arg},
+            })
+            self.assertEqual(err["error"]["code"], -32602)
+
+    def test_local_export_marks_index_only_attachments_downloadable_false(self):
+        item = self.save("本机备份附件正文")
+        with closing(sqlite3.connect(self.server.database)) as db, db:
+            for name in ("文档.pdf", ".recall-original-v1.rco"):
+                db.execute(
+                    "INSERT INTO archive_attachments VALUES(?,?,?,?,?,?,?)",
+                    (item["id"], "a" * 64, 0, name, name, 1, 16),
+                )
+        snap = self.request("/api/export?include_attachments=1")
+        self.assertEqual(len(snap["attachment_links"]), 2)
+        self.assertTrue(all(link.get("downloadable") is False for link in snap["attachment_links"]))
+
+    def test_large_json_exceeds_8mib_and_split_volumes_roundtrip_into_empty_db(self):
+        body = "中" * 9990 + "🌱🚀"
+        self.request("/api/profile", {"content": "旧版画像"}, method="PUT")
+        self.request("/api/profile", {"content": "新版画像 🌱"}, method="PUT")
+        rows = []
+        for i in range(300):
+            ts = f"2026-12-01T00:{i // 60:02d}:{i % 60:02d}.000Z"
+            rows.append({
+                "id": f"vol-{i:04d}",
+                "key": f"vol-k-{i:04d}",
+                "title": f"大文本 {i}",
+                "content": f"{body}-{i}",
+                "tags": ["分卷"],
+                "pinned": i < 2,
+                "created_at": ts,
+                "updated_at": ts,
+                "deleted_at": ts if i == 299 else None,
+            })
+        for i in range(0, len(rows), 80):
+            self.request("/api/import", {"memories": rows[i:i + 80]})
+        self.request("/api/memories", {"id": "vol-0000", "content": body + "-0-rev2"})
+        full = self.request("/api/export")
+        raw_bytes = local.encode(full).encode("utf-8")
+        self.assertGreater(len(raw_bytes), 8 * 1024 * 1024)
+        with closing(HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)) as conn:
+            conn.putrequest("POST", "/api/import")
+            conn.putheader("Authorization", "Bearer " + self.key)
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(raw_bytes)))
+            conn.endheaders()
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 413)
+            resp.read()
+        with self.assertRaisesRegex(ValueError, "8 MiB"):
+            local.sync(self.url, self.key, full)
+        # Split by memory id with revisions into <= 7 MiB volumes and import into fresh isolated DB
+        by_owner = {}
+        for rev in full["revisions"]:
+            by_owner.setdefault(rev["id"], []).append(rev)
+        volumes = []
+        batch = {"version": 1, "exported_at": full["exported_at"], "profile": full["profile"],
+                 "profile_revisions": list(full["profile_revisions"]), "memories": [], "revisions": []}
+        for mem in full["memories"]:
+            revs = by_owner.get(mem["id"], [])
+            probe = {**batch, "memories": [*batch["memories"], mem], "revisions": [*batch["revisions"], *revs]}
+            if batch["memories"] and len(local.encode(probe).encode("utf-8")) > 7 * 1024 * 1024:
+                volumes.append(batch)
+                batch = {"version": 1, "exported_at": full["exported_at"], "profile": full["profile"],
+                         "profile_revisions": [], "memories": [], "revisions": []}
+            batch["memories"].append(mem)
+            batch["revisions"].extend(revs)
+        volumes.append(batch)
+        self.assertGreaterEqual(len(volumes), 2)
+        for vol in volumes:
+            self.assertLessEqual(len(local.encode(vol).encode("utf-8")), 8 * 1024 * 1024)
+        dest_db = "private/dest_roundtrip.sqlite3"
+        for vol in volumes:
+            local.merge_snapshot(dest_db, vol)
+        # Re-importing volume 1 must be idempotent with 0 duplicates
+        dup = local.merge_snapshot(dest_db, volumes[0])
+        self.assertEqual(dup["imported"], 0)
+        restored = local.local_snapshot(dest_db)
+        for key in ("profile", "profile_revisions", "memories", "revisions"):
+            self.assertEqual(restored[key], full[key])
+
+    def test_sort_tags_and_oauth_grants_contract(self):
+        self.request("/api/import", {
+            "version": 1,
+            "memories": [
+                {"id": "t-old", "key": "t-old", "title": "最早", "content": "旧内容", "tags": ["常用", "学习"],
+                 "pinned": False, "created_at": "2026-10-01T00:00:00.000Z", "updated_at": "2026-12-05T00:00:00.000Z"},
+                {"id": "t-new", "key": "t-new", "title": "最新", "content": "新内容", "tags": ["常用"],
+                 "pinned": False, "created_at": "2026-12-01T00:00:00.000Z", "updated_at": "2026-12-02T00:00:00.000Z"},
+                {"id": "t-pin", "key": "t-pin", "title": "置顶", "content": "置顶内容", "tags": ["置顶"],
+                 "pinned": True, "created_at": "2026-09-01T00:00:00.000Z", "updated_at": "2026-09-01T00:00:00.000Z"},
+                {"id": "t-arc", "key": "t-arc", "title": "归档", "content": "归档内容", "tags": ["历史归档"],
+                 "pinned": False, "created_at": "2026-08-01T00:00:00.000Z", "updated_at": "2026-08-02T00:00:00.000Z",
+                 "deleted_at": "2026-08-02T00:00:00.000Z"},
+            ],
+        })
+        self.assertEqual([m["id"] for m in self.request("/api/memories")["items"]], ["t-pin", "t-old", "t-new"])
+        self.assertEqual([m["id"] for m in self.request("/api/memories?sort=created_desc")["items"]], ["t-pin", "t-new", "t-old"])
+        self.assertEqual([m["id"] for m in self.request("/api/memories?sort=created_asc")["items"]], ["t-pin", "t-old", "t-new"])
+        self.request("/api/memories?sort=invalid", status=400)
+        rpc = self.request("/mcp", {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "searchMemories", "arguments": {"sort": "created_asc"}}
+        })
+        self.assertEqual(rpc["error"]["code"], -32602)
+
+        tags = self.request("/api/tags?archived=0")
+        self.assertEqual(tags["items"][0], {"tag": "常用", "count": 2})
+        self.assertFalse(any(row["tag"] == "历史归档" for row in tags["items"]))
+        arch_tags = self.request("/api/tags?archived=1")
+        self.assertEqual(arch_tags["items"], [{"tag": "历史归档", "count": 1}])
+
+        grants = self.request("/api/oauth/grants")
+        self.assertEqual(grants["enabled"], False)
+        self.assertEqual(grants["total"], 0)
+        revoked = self.request("/api/oauth/grants", method="DELETE")
+        self.assertEqual(revoked["revoked"], 0)
+
+    def test_privacy_page_supports_light_color_scheme(self):
+        _, text = self.request("/privacy", auth=False, raw=True)
+        self.assertIn("prefers-color-scheme:light", text)
+        self.assertNotIn("<script", text.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

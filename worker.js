@@ -9,7 +9,7 @@ import tools from './tools.json';
 import {Failure, configured, equalSecret, html, isObject, json, randomKey, readBody} from './lib/common.js';
 import {execute, initialize} from './lib/storage.js';
 import {mediaRoute, attachToMemory, includeAttachments} from './lib/media.js';
-import {accessScope, enabled, oauth} from './lib/oauth.js';
+import {accessScope, enabled, listGrants, oauth, revokeGrants} from './lib/oauth.js';
 
 const protocols = ['2025-11-25','2025-06-18','2025-03-26'];
 const publicAssets = new Map([
@@ -22,6 +22,7 @@ const routes = new Map([
   ['GET /api/bootstrap','bootstrap'], ['GET /api/profile','getProfile'], ['PUT /api/profile','updateProfile'],
   ['GET /api/profile/revisions','listProfileRevisions'],
   ['GET /api/memories','searchMemories'], ['POST /api/memories','saveMemory'],
+  ['GET /api/tags','listTags'],
   ['POST /api/lookup','lookupMemories'],
   ['GET /api/export','exportMemories'], ['POST /api/import','importMemories'],
   ['GET /api/handoff','handoffSnapshot']
@@ -102,6 +103,11 @@ async function route(request,env,url,nonce) {
     if (!scope) throw new Failure(401,'unauthorized','请检查访问密钥或重新授权。');
   }
   if (path.startsWith('/api/media/')) return mediaRoute(request,url,env);
+  if (path === '/api/oauth/grants') {
+    if (method === 'GET') return json(await listGrants(env,useOAuth));
+    if (method === 'DELETE') return json(await revokeGrants(env));
+    throw new Failure(405,'method_not_allowed','仅支持 GET 或 DELETE。');
+  }
   if (path === '/mcp') {
     if (method !== 'POST') return json({error:{code:'method_not_allowed',message:'请使用 POST。'}},405,{Allow:'POST, OPTIONS'});
     if (headers.has('MCP-Protocol-Version') && !protocols.includes(headers.get('MCP-Protocol-Version')))
@@ -138,6 +144,11 @@ async function route(request,env,url,nonce) {
   if (!action) throw new Failure(404,'not_found','接口不存在。');
   const result = await execute(env.DB,action,args);
   if (action === 'searchMemories') await includeAttachments(env.DB,result);
+  if (action === 'exportMemories' && args.include_attachments === '1') {
+    for (const link of result.attachment_links) {
+      if (!env['MEDIA' + link.shard]) link.downloadable = false;
+    }
+  }
   return json(result);
 }
 

@@ -204,17 +204,39 @@ class Store:
         archived = args.get("archived", "0")
         check(archived in ("0", "1", "true", "false"), "归档参数应为 0、1、true 或 false。")
         where = "deleted_at IS NOT NULL" if archived in ("1", "true") else "deleted_at IS NULL"
+        pinned_only = False
         if "pinned" in args:
             pinned = args["pinned"]
             check(pinned in ("0", "1", "true", "false", True, False), "置顶筛选参数应为 0、1、true 或 false。")
             if pinned in ("1", "true", True):
+                pinned_only = True
                 where += " AND pinned=1"
+        if "exclude_pinned" in args:
+            exclude_pinned = args["exclude_pinned"]
+            check(exclude_pinned in ("0", "1", "true", "false", True, False), "非置顶筛选参数应为 0、1、true 或 false。")
+            if exclude_pinned in ("1", "true", True):
+                check(not pinned_only, "置顶与非置顶筛选不能同时启用。")
+                where += " AND pinned=0"
         terms = []
         ranking = []
         order = "pinned DESC,updated_at DESC,id DESC"
-        if "transcript" in args:
+        if "sort" in args and args["sort"] != "":
+            sort_mode = args["sort"]
+            check(sort_mode in ("updated_desc", "created_desc", "created_asc"), "排序参数无效。")
+            if sort_mode == "created_desc":
+                order = "pinned DESC,created_at DESC,id DESC"
+            elif sort_mode == "created_asc":
+                order = "pinned DESC,created_at ASC,id ASC"
+        has_transcript = "transcript" in args
+        has_group = "group" in args
+        check(not (has_transcript and has_group), "对话筛选参数不能同时使用。")
+        if has_transcript:
             check(archived in ("1", "true") and isinstance(args["transcript"], str)
                   and re.fullmatch(r"chatlog_[a-f0-9]{16}", args["transcript"]), "请使用有效的归档对话编号。")
+            order = "id DESC"
+        if has_group:
+            check(isinstance(args["group"], str)
+                  and re.fullmatch(r"chatlog_[a-f0-9]{16}", args["group"]), "请使用有效的对话编号。")
             order = "id DESC"
         if query:
             pieces = re.split(f"[{WHITESPACE}，。；：、！？,!?;:]+", query)
@@ -239,15 +261,42 @@ class Store:
             scores.append("(instr(lower(title),?)>0) DESC")
             ranking.append(words[0] if words else query)
             order = ",".join([*scores, order])
-        if "transcript" in args:
+        if has_transcript:
             where += " AND id GLOB ?"
             terms.append(args["transcript"] + "_[0-9][0-9][0-9][0-9]")
+        if has_group:
+            where += " AND id GLOB ?"
+            terms.append(args["group"] + "_[0-9][0-9][0-9][0-9]")
         total = self.db.execute("SELECT count(*) FROM memories WHERE " + where, terms).fetchone()[0]
         rows = self.db.execute(
             f"SELECT {PUBLIC_FIELDS} FROM memories WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
             [*terms, *ranking, limit, offset],
         )
-        return {"items": [memory(row) for row in rows], "total": total}
+        result = {"items": [memory(row) for row in rows], "total": total}
+        if has_transcript:
+            counts = self.db.execute(
+                "SELECT COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END), 0) AS active,"
+                " COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS archived"
+                " FROM memories WHERE id GLOB ?",
+                (args["transcript"] + "_[0-9][0-9][0-9][0-9]",),
+            ).fetchone()
+            result["transcript_counts"] = {
+                "active": int(counts["active"] or 0),
+                "archived": int(counts["archived"] or 0),
+            }
+        return result
+
+    def list_tags(self, args):
+        archived = args.get("archived", "0")
+        check(archived in ("0", "1", "true", "false", True, False), "归档参数应为 0、1、true 或 false。")
+        where = "deleted_at IS NOT NULL" if archived in ("1", "true", True) else "deleted_at IS NULL"
+        limit = page_number(args.get("limit", 24), 1, 50)
+        rows = self.db.execute(
+            "SELECT j.value AS tag, COUNT(*) AS count FROM memories, json_each(memories.tags) AS j "
+            f"WHERE {where} GROUP BY j.value ORDER BY count DESC, j.value ASC LIMIT ?",
+            (limit,),
+        )
+        return {"items": [{"tag": row["tag"], "count": int(row["count"] or 0)} for row in rows]}
 
     SUPPORTS_MEDIA = False
 
@@ -448,6 +497,19 @@ class Store:
             return {"profile": self.update_profile(data)}
         if pair == ("GET", "/api/memories"):
             return self.include_attachments(self.search(args))
+        if pair == ("GET", "/api/tags"):
+            return self.list_tags(args)
+        if pair == ("GET", "/api/oauth/grants"):
+            return {
+                "enabled": False,
+                "active_access": 0,
+                "active_refresh": 0,
+                "active_codes": 0,
+                "total": 0,
+                "max_expires": None,
+            }
+        if pair == ("DELETE", "/api/oauth/grants"):
+            return {"revoked": 0, "revoked_access": 0, "revoked_refresh": 0}
         if pair == ("POST", "/api/memories"):
             return {"memory": self.save(data)}
         if pair == ("POST", "/api/lookup"):
@@ -470,11 +532,16 @@ class Store:
         if pair == ("GET", "/api/export"):
             snapshot = self.export()
             if args.get("include_attachments") == "1":
-                links = self.db.execute(
-                    "SELECT memory_id,sha256,shard,name,parts,size FROM archive_attachments "
-                    "ORDER BY memory_id,sha256,name"
-                )
-                snapshot["attachment_links"] = [dict(row) for row in links]
+                if self.has_attachments_table():
+                    links = self.db.execute(
+                        "SELECT memory_id,sha256,shard,name,parts,size FROM archive_attachments "
+                        "ORDER BY memory_id,sha256,name"
+                    )
+                    snapshot["attachment_links"] = [
+                        {**dict(row), "downloadable": self.SUPPORTS_MEDIA} for row in links
+                    ]
+                else:
+                    snapshot["attachment_links"] = []
             return snapshot
         if pair == ("POST", "/api/import"):
             return self.restore(data)

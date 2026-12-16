@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -562,7 +563,8 @@ def run_suite(chrome_path, screenshots_dir=None):
             assert "已失效" in (page.locator("#auditResult").text_content() or "")
 
             page.evaluate("() => { window.__copied = []; }")
-            page.on("dialog", lambda d: d.accept())
+            dialog_state = {"accept": True}
+            page.on("dialog", lambda d: d.accept() if dialog_state["accept"] else d.dismiss())
             page.click("#copyPack")
             wait_until(page, lambda: "预览后记忆有更新" in (page.locator("#transferError").text_content() or ""))
             assert page.evaluate("() => window.__copied.length === 0")
@@ -900,6 +902,724 @@ def run_suite(chrome_path, screenshots_dir=None):
             assert page2.locator("#originalBody").text_content() == ""
             page2.click("#closeVault")
             report["checks"]["reverify2_offline_original_cancel_safe"] = True
+
+            # ===== Round 5 Chrome E2E Checks =====
+            # R5-6 + R5-1: On-demand relay requests (default <=2, pinned == 1) + scope mismatch warning + draft copy vs refresh
+            page.set_viewport_size({"width": 1280, "height": 800})
+            if page.evaluate("() => document.documentElement.dataset.theme === 'light'"):
+                page.click("#theme")
+            page.click("#lockScreen")
+            page.wait_for_selector("#gate:not([hidden])")
+            page.fill("#token", key)
+            page.click("#enter")
+            page.wait_for_selector("#records article.entry")
+            wait_until(page, lambda: page.locator("#total").text_content() == "1001 条")
+
+            mem_requests.clear()
+            page.click('button[data-view="relay"]')
+            wait_until(page, lambda: "47 条记忆" in (page.locator("#openingStatus").text_content() or ""))
+            r5_default_reqs = len(mem_requests)
+            assert r5_default_reqs == 2, f"R5-6 default relay expected 2 list requests, got {r5_default_reqs}: {mem_requests}"
+            assert "47 条记忆" in (page.locator("#openingMeta").text_content() or "")
+            assert "核心画像 + 置顶 + 最近 10 条" in (page.locator("#openingMeta").text_content() or "")
+
+            # Switch scope to pinned without refreshing -> stale warning, copyOpeningEdited blocked, draft copy preserves manual edit
+            page.select_option("#relayScope", "pinned")
+            wait_until(page, lambda: not page.locator("#openingStaleBar").is_hidden())
+            assert "预览仍是上次的 47 条" in (page.locator("#openingStaleText").text_content() or "")
+            assert "47 条记忆" in (page.locator("#openingMeta").text_content() or "")
+            assert "37 条" not in (page.locator("#openingMeta").text_content() or "")
+            page.evaluate("() => { window.__copied = []; }")
+            page.click("#copyOpeningEdited")
+            page.wait_for_timeout(120)
+            assert page.evaluate("() => window.__copied.length === 0"), "R5-1: copyOpeningEdited copied stale text silently"
+            manual_draft = page.locator("#openingPack").input_value() + "\n【手动微调测试】"
+            page.fill("#openingPack", manual_draft)
+            page.click("#copyOpeningDraft")
+            wait_until(page, lambda: page.evaluate("() => window.__copied.length === 1"))
+            assert page.evaluate("() => window.__copied[0]") == manual_draft
+
+            # Apply new scope -> 1 list request, 37 pinned items only, zero non-pinned body
+            dialog_state["accept"] = True
+            mem_requests.clear()
+            page.click("#applyOpeningScope")
+            wait_until(page, lambda: "37 条记忆" in (page.locator("#openingStatus").text_content() or ""))
+            r5_pinned_reqs = len(mem_requests)
+            assert r5_pinned_reqs == 1, f"R5-6 pinned relay expected 1 list request, got {r5_pinned_reqs}: {mem_requests}"
+            assert page.locator("#openingStaleBar").is_hidden()
+            pinned_text = page.locator("#openingPack").input_value()
+            assert "合成示例记忆 #0036" in pinned_text and "合成示例记忆 #0037" not in pinned_text
+            report["checks"]["r5_1_relay_scope_alignment"] = True
+            report["checks"]["r5_6_relay_request_counts"] = {"default_47": r5_default_reqs, "pinned_37": r5_pinned_reqs}
+
+            # R5-3: Quick Capture preserves manual edit and unchecked state across recheck, whitespace edits, raw edits and 409 conflict
+            sample_json = json.dumps([{"key": "demo-batch-a", "content": "原始草稿甲"}], ensure_ascii=False)
+            page.fill("#captureInput", sample_json)
+            page.click("#parseCapture")
+            wait_until(page, lambda: page.locator("#captureList article.captureCard").count() == 1)
+            page.locator("#captureList article.captureCard button[title='调整']").click()
+            page.locator("#captureList article.captureCard .draft textarea").fill("已校对乙")
+            page.locator("#captureList article.captureCard .draft button.primary").click()
+            wait_until(page, lambda: "已校对乙" in (page.locator("#captureList").text_content() or ""))
+            page.locator("#captureList article.captureCard input[type='checkbox']").uncheck()
+            assert not page.locator("#captureList article.captureCard input[type='checkbox']").is_checked()
+
+            # Recheck keeps edited body and unchecked state
+            page.click("#recheckCapture")
+            wait_until(page, lambda: "完成重新查重" in (page.locator("#captureResult").text_content() or ""))
+            assert "已校对乙" in (page.locator("#captureList").text_content() or "")
+            assert not page.locator("#captureList article.captureCard input[type='checkbox']").is_checked()
+
+            # Whitespace-only edit in raw input must NOT reset
+            page.fill("#captureInput", "  \n" + sample_json + "  \n")
+            page.wait_for_timeout(520)
+            assert "已校对乙" in (page.locator("#captureList").text_content() or "")
+            assert not page.locator("#captureList article.captureCard input[type='checkbox']").is_checked()
+
+            # Substantive raw edit keeps edited card with notice; cancelling reparse keeps edits
+            page.fill("#captureInput", json.dumps([{"key": "demo-batch-a", "content": "改动后原文"}], ensure_ascii=False))
+            wait_until(page, lambda: not page.locator("#captureSourceNotice").is_hidden())
+            dialog_state["accept"] = False
+            page.click("#parseCapture")
+            assert "已校对乙" in (page.locator("#captureList").text_content() or "")
+            assert not page.locator("#captureList article.captureCard input[type='checkbox']").is_checked()
+
+            # 409 conflict keeps local edit and renders comparison pane
+            dialog_state["accept"] = True
+            page.fill("#captureInput", json.dumps([{"key": "syn-0006", "content": "本地待写冲突版"}], ensure_ascii=False))
+            page.click("#parseCapture")
+            wait_until(page, lambda: "本地待写冲突版" in (page.locator("#captureList").text_content() or ""))
+            with sqlite3.connect(tmp / "private" / "local.sqlite3") as conn:
+                conn.execute(
+                    "UPDATE memories SET content=?, updated_at=? WHERE id='mem-0006'",
+                    ("远端并发更新正文", "2026-12-16T04:00:00.000Z"),
+                )
+            page.click("#commitCapture")
+            wait_until(page, lambda: "写入冲突（409）" in (page.locator("#captureList").text_content() or ""))
+            cap_text = page.locator("#captureList").text_content() or ""
+            assert "本地待写冲突版" in cap_text and "远端并发更新正文" in cap_text
+            page.click("#clearCapture")
+            report["checks"]["r5_3_capture_preserve_and_409"] = True
+
+            # R5-7: Mobile 320, 360 (360x780), 390, 412 dark & light: inline copy feedback never covers capture buttons & clears on switch
+            mobile_matrix = {}
+            for vw, vh in [(360, 780), (320, 680), (390, 844), (412, 892)]:
+                page.set_viewport_size({"width": vw, "height": vh})
+                for theme in ("dark", "light"):
+                    is_light = page.evaluate("() => document.documentElement.dataset.theme === 'light'")
+                    if (theme == "light") != is_light:
+                        page.click("#theme")
+                    page.wait_for_timeout(120)
+                    page.locator("#copyExtractPrompt").scroll_into_view_if_needed()
+                    page.click("#copyExtractPrompt")
+                    wait_until(page, lambda: not page.locator("#extractCopyFeedback").is_hidden())
+                    geo = page.evaluate("""() => {
+                        const fb = document.getElementById('extractCopyFeedback');
+                        const toast = document.getElementById('toast');
+                        const btn = document.getElementById('copyExtractPrompt');
+                        const parseBtn = document.getElementById('parseCapture');
+                        const rFb = fb.getBoundingClientRect();
+                        const rBtn = btn.getBoundingClientRect();
+                        const rParse = parseBtn.getBoundingClientRect();
+                        const overlaps = (a, b) => !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+                        return {
+                            overflow: document.documentElement.scrollWidth - window.innerWidth,
+                            toastHidden: toast.hidden,
+                            fbVisible: rFb.width > 0 && rFb.height > 0,
+                            fbNearBtn: Math.abs(rFb.top - rBtn.bottom) <= 24 || Math.abs(rFb.top - rBtn.top) <= 24,
+                            overlapsParse: overlaps(rFb, rParse),
+                        };
+                    }""")
+                    assert geo["overflow"] <= 1 and geo["toastHidden"] and geo["fbVisible"] and geo["fbNearBtn"] and not geo["overlapsParse"], f"R5-7 {vw} {theme}: {geo}"
+                    if shot_root and (vw, theme) in ((360, "dark"), (360, "light"), (320, "dark"), (390, "light"), (412, "dark")):
+                        page.screenshot(path=str(shot_root / f"r5_mobile_relay_{vw}_{theme}.png"), full_page=False)
+                    mobile_matrix[f"{vw}_{theme}"] = geo
+            # Verify error toast at 360x780 sits at top safe area without covering bottom capture button/text, and clears on view switch
+            page.set_viewport_size({"width": 360, "height": 780})
+            if page.evaluate("() => document.documentElement.dataset.theme === 'light'"):
+                page.click("#theme")
+            page.select_option("#relayScope", "all")
+            page.click("#copyOpeningEdited")
+            wait_until(page, lambda: not page.locator("#toast").is_hidden())
+            page.locator("#parseCapture").scroll_into_view_if_needed()
+            warn_geo = page.evaluate("""() => {
+                const toast = document.getElementById('toast');
+                const parseBtn = document.getElementById('parseCapture');
+                const rt = toast.getBoundingClientRect();
+                const rp = parseBtn.getBoundingClientRect();
+                const overlaps = !(rt.right <= rp.left || rt.left >= rp.right || rt.bottom <= rp.top || rt.top >= rp.bottom);
+                return { isWarn: toast.classList.contains('warn'), toastTop: Math.round(rt.top), toastBottom: Math.round(rt.bottom), parseTop: Math.round(rp.top), overlaps };
+            }""")
+            assert warn_geo["isWarn"] and not warn_geo["overlaps"] and warn_geo["toastBottom"] < warn_geo["parseTop"], f"R5-7 warn toast covered capture button: {warn_geo}"
+            page.select_option("#relayScope", "pinned")
+            # Verify switching views clears both inline feedback and toast immediately
+            page.click('button[data-view="active"]')
+            wait_until(page, lambda: not page.locator("#library").is_hidden())
+            assert page.locator("#extractCopyFeedback").is_hidden()
+            assert page.locator("#toast").is_hidden()
+            report["checks"]["r5_7_mobile_feedback_no_overlap"] = {"viewports": mobile_matrix, "warn_toast_top_safe": warn_geo}
+
+            # R5-2: Archived transcript copy detects restored tail, pauses, lets user view active or copy archive-only
+            page.set_viewport_size({"width": 1280, "height": 800})
+            if page.evaluate("() => document.documentElement.dataset.theme === 'light'"):
+                page.click("#theme")
+            tr_prefix = "chatlog_5555555555555555"
+            with sqlite3.connect(tmp / "private" / "local.sqlite3") as conn:
+                for suffix, body in (("9999", "首片开头"), ("9998", "末片结论")):
+                    rid = f"{tr_prefix}_{suffix}"
+                    conn.execute(
+                        "INSERT INTO memories(id,dedupe,title,content,tags,pinned,created_at,updated_at,deleted_at,normalized) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (rid, "k:" + rid, "对话验证", body, "[]", 0,
+                         "2026-12-16T01:00:00.000Z", "2026-12-16T01:00:00.000Z", "2026-12-16T01:00:00.000Z",
+                         f"对话验证 {body}"),
+                    )
+            page.click('button[data-view="archived"]')
+            page.fill("#query", "首片开头")
+            page.press("#query", "Enter")
+            wait_until(page, lambda: page.locator("#total").text_content() == "1 条")
+            page.evaluate("() => { window.__copied = []; }")
+            page.locator("#records article.entry button[title='复制整段对话']").click()
+            wait_until(page, lambda: page.evaluate("() => window.__copied.length === 1"))
+            assert page.evaluate("() => window.__copied[0]").endswith("首片开头\n末片结论")
+
+            # Restore tail piece to active memory -> copy pauses and prompts
+            with sqlite3.connect(tmp / "private" / "local.sqlite3") as conn:
+                conn.execute("UPDATE memories SET deleted_at=NULL WHERE id=?", (f"{tr_prefix}_9998",))
+            page.evaluate("() => { window.__copied = []; }")
+            page.locator("#records article.entry button[title='复制整段对话']").click()
+            page.wait_for_selector("#transcriptDialog[open]")
+            assert page.locator("#transcriptDialogSummary").text_content() == "这段对话有 1 片在记忆库，归档中只有 1 片。"
+            assert page.evaluate("() => window.__copied.length === 0")
+            page.click("#copyArchiveOnly")
+            wait_until(page, lambda: page.evaluate("() => window.__copied.length === 1"))
+            copied_arch = page.evaluate("() => window.__copied[0]")
+            assert copied_arch.endswith("首片开头") and "末片结论" not in copied_arch
+            page.locator("#records article.entry button[title='复制整段对话']").click()
+            page.wait_for_selector("#transcriptDialog[open]")
+            page.click("#viewActiveTranscript")
+            wait_until(page, lambda: not page.locator("#groupFilterBar").is_hidden() and page.locator("#total").text_content() == "1 条")
+            assert "末片结论" in (page.locator("#records").text_content() or "")
+
+            # R5-Rework #5: Group filter distinguishes empty pin/keyword filter from truly empty group
+            page.click("#pinsOnly")
+            wait_until(page, lambda: page.locator("#total").text_content() == "0 条")
+            empty_pin_text = page.locator("#records").text_content() or ""
+            assert "本组没有置顶片段" in empty_pin_text and "该对话在记忆库中已没有相关记录" not in empty_pin_text, empty_pin_text
+            page.locator("#records button[title='取消仅看置顶']").click()
+            wait_until(page, lambda: page.locator("#total").text_content() == "1 条")
+            assert "末片结论" in (page.locator("#records").text_content() or "")
+            page.fill("#query", "不存在的组内关键词xyz")
+            page.press("#query", "Enter")
+            wait_until(page, lambda: page.locator("#total").text_content() == "0 条")
+            assert not page.locator("#groupFilterBar").is_hidden()
+            empty_kw_text = page.locator("#records").text_content() or ""
+            assert "本组没有匹配的片段" in empty_kw_text and "该对话在记忆库中已没有相关记录" not in empty_kw_text, empty_kw_text
+            page.locator("#records button[title='清空关键词']").click()
+            wait_until(page, lambda: page.locator("#total").text_content() == "1 条")
+            assert "末片结论" in (page.locator("#records").text_content() or "")
+            report["checks"]["r5_rw5_group_filter_empty_states"] = True
+
+            page.click("#clearGroupFilter")
+            wait_until(page, lambda: page.locator("#groupFilterBar").is_hidden())
+            report["checks"]["r5_2_transcript_restored_tail"] = True
+
+            # R5-4: Local index-only vault check -> 0 /api/media/ requests, pauses before writing, explicit text-only encrypted backup
+            page.click('button[data-view="transfer"]')
+            page.wait_for_selector("#createVault:not([hidden])")
+            media_requests.clear()
+            page.evaluate("""() => {
+                window.__savePickerCalls = 0;
+                window.__origSavePicker = window.showSaveFilePicker;
+                window.showSaveFilePicker = async () => { window.__savePickerCalls++; throw new Error('unexpected picker before scope check'); };
+            }""")
+            page.click("#createVault")
+            page.wait_for_selector("#vaultDialog[open]")
+            page.fill("#vaultPass", "r5-text-only-pass-123")
+            page.fill("#vaultPassAgain", "r5-text-only-pass-123")
+            page.click("#vaultSubmit")
+            wait_until(page, lambda: not page.locator("#vaultScopeConfirm").is_hidden())
+            assert len(media_requests) == 0, f"R5-4 made unexpected media requests: {media_requests}"
+            assert page.evaluate("() => window.__savePickerCalls === 0"), "R5-4 opened file picker before capability check"
+            assert "仅保存了附件索引" in (page.locator("#vaultScopeHeading").text_content() or "")
+            assert "1 个独立文件" in (page.locator("#vaultScopeBody").text_content() or "")
+            page.evaluate("() => { window.showSaveFilePicker = undefined; }")
+            with page.expect_download() as dl_info:
+                page.click("#confirmTextOnlyVault")
+            dl_vault = dl_info.value
+            saved_text_vault = tmp / "r5_text_only.rclbak"
+            dl_vault.save_as(str(saved_text_vault))
+            page.evaluate("() => { window.showSaveFilePicker = window.__origSavePicker; }")
+            assert len(media_requests) == 0
+            done_msg = page.locator("#vaultDone").text_content() or ""
+            assert "不含附件和加密原文" in done_msg and "完整备份" not in done_msg, done_msg
+            page.click("#closeVault")
+            # Read back the text-only .rclbak cleanly
+            page.click("#inspectVault")
+            page.wait_for_selector("#vaultDialog[open]")
+            page.set_input_files("#backupInput", str(saved_text_vault))
+            page.fill("#vaultPass", "r5-text-only-pass-123")
+            page.click("#vaultSubmit")
+            wait_until(page, lambda: not page.locator("#restoreReport").is_hidden())
+            assert "仅文字与历史备份" in (page.locator("#vaultDone").text_content() or "")
+            page.click("#closeVault")
+            report["checks"]["r5_4_index_only_vault_0_media"] = {"media_requests": len(media_requests), "vault_bytes": saved_text_vault.stat().st_size}
+
+            # R5-5: Oversized 9.5 MB Chinese+Emoji+history JSON local split & roundtrip import into an isolated empty server
+            big_body = "中" * 9990 + "🌱🚀🐾测试"
+            big_memories = []
+            for i in range(300):
+                ts = f"2026-12-02T00:{i // 60:02d}:{i % 60:02d}.000Z"
+                big_memories.append({
+                    "id": f"r5big-{i:04d}", "key": f"r5big-k-{i:04d}", "title": f"大卷标题-{i}",
+                    "content": f"{big_body}-{i}", "tags": ["大文件分卷"], "pinned": i < 2,
+                    "created_at": "2026-12-01T23:59:00.000Z" if i == 0 else ts,
+                    "updated_at": ts, "deleted_at": ts if i == 299 else None,
+                })
+            big_snapshot = {
+                "version": 1,
+                "exported_at": "2026-12-16T00:00:00.000Z",
+                "profile": {"content": "大文件导回核心画像 🚀", "updated_at": "2026-12-16T00:00:00.000Z"},
+                "profile_revisions": [{"content": "大文件导回旧画像 🌱", "updated_at": "2026-12-15T00:00:00.000Z"}],
+                "memories": big_memories,
+                "revisions": [{
+                    "id": "r5big-0000", "key": "r5big-k-0000", "title": "大卷标题-0-旧",
+                    "content": big_body + "-0-old", "tags": ["大文件分卷"], "pinned": True,
+                    "created_at": "2026-12-01T23:59:00.000Z", "updated_at": "2026-12-01T23:59:00.000Z", "deleted_at": None,
+                }],
+            }
+            big_json_path = tmp / "legacy_over_8mib.json"
+            big_json_bytes = json.dumps(big_snapshot, ensure_ascii=False, indent=2).encode("utf-8")
+            assert len(big_json_bytes) > 8 * 1024 * 1024
+            big_json_path.write_bytes(big_json_bytes)
+
+            empty_srv = local.LocalServer(0, "private/r5_empty_dest.sqlite3", key)
+            empty_thread = threading.Thread(target=empty_srv.serve_forever, args=(0.02,), daemon=True)
+            empty_thread.start()
+            try:
+                empty_url = f"http://127.0.0.1:{empty_srv.server_port}"
+                page3 = context.new_page()
+                import_posts = []
+                page3.on("request", lambda r: import_posts.append((r.url, len(r.post_data_buffer or b""))) if "/api/import" in r.url else None)
+                page3.on("dialog", lambda d: d.accept())
+                page3.goto(empty_url, wait_until="networkidle")
+                page3.fill("#token", key)
+                page3.click("#enter")
+                wait_until(page3, lambda: page3.locator("#total").text_content() == "0 条")
+                page3.set_input_files("#upload", str(big_json_path))
+                page3.wait_for_selector("#jsonVolumeDialog[open]")
+                assert len(import_posts) == 0, "R5-5 uploaded original oversized JSON!"
+                assert "未上传" in (page3.locator("#jsonVolumeLead").text_content() or "")
+                assert page3.locator("#jsonVolumeList .volumeRow").count() == 2
+                page3.click("#importAllVolumes")
+                wait_until(page3, lambda: not page3.evaluate("() => document.getElementById('jsonVolumeDialog').open"), timeout=25.0)
+                assert len(import_posts) == 2 and all(sz <= 8 * 1024 * 1024 for _, sz in import_posts), import_posts
+                restored_big = local.local_snapshot("private/r5_empty_dest.sqlite3")
+                assert restored_big["profile"] == big_snapshot["profile"]
+                assert restored_big["profile_revisions"] == big_snapshot["profile_revisions"]
+                assert len(restored_big["memories"]) == 300
+                assert sum(1 for m in restored_big["memories"] if m["deleted_at"]) == 1
+                assert len(restored_big["revisions"]) == 1
+                assert restored_big["memories"] == sorted(big_snapshot["memories"], key=lambda m: m["id"])
+                assert restored_big["revisions"] == big_snapshot["revisions"]
+                report["checks"]["r5_5_large_json_split_roundtrip"] = {
+                    "original_bytes": len(big_json_bytes),
+                    "volumes": len(import_posts),
+                    "volume_bytes": [sz for _, sz in import_posts],
+                    "restored_active": sum(1 for m in restored_big["memories"] if not m["deleted_at"]),
+                    "restored_archived": sum(1 for m in restored_big["memories"] if m["deleted_at"]),
+                    "restored_revisions": len(restored_big["revisions"]),
+                    "restored_profile_revisions": len(restored_big["profile_revisions"]),
+                }
+
+                # R5-Rework #4: Legacy missing middle / unknown total + unified verifiable renamed volumes & mixed-batch rejection
+                def make_rw4_vol(tag, volume_meta=None):
+                    obj = {
+                        "version": 1,
+                        "exported_at": "2026-12-16T03:00:00.000Z",
+                        "profile": {"content": "分卷校验画像", "updated_at": "2026-12-16T03:00:00.000Z"},
+                        "profile_revisions": [],
+                        "memories": [{
+                            "id": f"rw4c-{tag}", "key": f"rw4c-k-{tag}", "title": f"分卷-{tag}",
+                            "content": f"正文-{tag}", "tags": ["测试"], "pinned": False,
+                            "created_at": "2026-12-16T03:00:00.000Z", "updated_at": "2026-12-16T03:00:00.000Z", "deleted_at": None,
+                        }],
+                        "revisions": [],
+                    }
+                    if volume_meta is not None:
+                        obj["volume"] = volume_meta
+                    return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+                leg1 = tmp / "recall-text-001.json"
+                leg2 = tmp / "recall-text-002.json"
+                leg3 = tmp / "recall-text-003.json"
+                leg1.write_bytes(make_rw4_vol("l1"))
+                leg2.write_bytes(make_rw4_vol("l2"))
+                leg3.write_bytes(make_rw4_vol("l3"))
+
+                # Legacy 001 + 003 (missing middle 002)
+                page3.set_input_files("#upload", [str(leg1), str(leg3)])
+                page3.wait_for_selector("#jsonVolumeDialog[open]")
+                assert "缺少第 2 卷" in (page3.locator("#jsonVolumeStatus").text_content() or "")
+                page3.click("#importAllVolumes")
+                wait_until(page3, lambda: "导入未完成" in (page3.locator("#jsonVolumeStatus").text_content() or ""))
+                assert page3.evaluate("() => document.getElementById('jsonVolumeDialog').open") is True
+                assert "全部分卷导回完成" not in (page3.locator("#toast").text_content() or "")
+                page3.click("#closeJsonVolumes")
+
+                # Legacy 001 + 002 (contiguous but unknown total)
+                page3.set_input_files("#upload", [str(leg1), str(leg2)])
+                page3.wait_for_selector("#jsonVolumeDialog[open]")
+                page3.click("#importAllVolumes")
+                wait_until(page3, lambda: "已导入所选文件，整套是否完整未知" in (page3.locator("#jsonVolumeStatus").text_content() or ""))
+                assert page3.evaluate("() => document.getElementById('jsonVolumeDialog').open") is True
+                assert "全部分卷导回完成" not in (page3.locator("#toast").text_content() or "")
+                page3.click("#closeJsonVolumes")
+
+                # Unified 3-part renamed out-of-order + mixed batch rejection
+                u1 = tmp / "renamed_gamma.json"
+                u2 = tmp / "renamed_alpha.json"
+                u3 = tmp / "renamed_beta.json"
+                u_bad = tmp / "renamed_other.json"
+                u1.write_bytes(make_rw4_vol("u1", {"set_id": "vset-chrome-001", "part": 1, "total": 3}))
+                u2.write_bytes(make_rw4_vol("u2", {"set_id": "vset-chrome-001", "part": 2, "total": 3}))
+                u3.write_bytes(make_rw4_vol("u3", {"set_id": "vset-chrome-001", "part": 3, "total": 3}))
+                u_bad.write_bytes(make_rw4_vol("ub", {"set_id": "vset-chrome-999", "part": 2, "total": 3}))
+
+                page3.set_input_files("#upload", [str(u1), str(u_bad)])
+                wait_until(page3, lambda: "不属于同一批次" in (page3.locator("#toast").text_content() or ""))
+                assert not page3.evaluate("() => document.getElementById('jsonVolumeDialog').open")
+
+                page3.set_input_files("#upload", [str(u3), str(u1), str(u2)])
+                page3.wait_for_selector("#jsonVolumeDialog[open]")
+                assert page3.locator("#jsonVolumeStatus").is_hidden()
+                page3.click("#importAllVolumes")
+                wait_until(page3, lambda: not page3.evaluate("() => document.getElementById('jsonVolumeDialog').open"))
+                assert "全部分卷导回完成（共 3 卷" in (page3.locator("#toast").text_content() or "")
+                report["checks"]["r5_rw4_volume_integrity_and_legacy"] = True
+
+                # R5-Rework #1: Delayed split file.text() + lock AND delayed showDirectoryPicker() + close/lock
+                split_sample = tmp / "late_lock_a.json"
+                split_sample.write_bytes(make_rw4_vol("rw1a"))
+                split_sample_b = tmp / "fresh_split_b.json"
+                split_sample_b.write_bytes(make_rw4_vol("rw1b"))
+                page3.evaluate("""() => {
+                    window.__origFileText = File.prototype.text;
+                    window.__splitHit = null;
+                    window.__releaseSplit = null;
+                    File.prototype.text = function() {
+                        if (this.name === 'late_lock_a.json') {
+                            const orig = window.__origFileText.call(this);
+                            let rel;
+                            const gate = new Promise(r => { rel = r; });
+                            window.__releaseSplit = rel;
+                            window.__splitHit = true;
+                            return gate.then(() => orig);
+                        }
+                        return window.__origFileText.call(this);
+                    };
+                }""")
+                page3.set_input_files("#splitUpload", str(split_sample))
+                wait_until(page3, lambda: page3.evaluate("() => !!window.__splitHit"))
+                page3.click("#lockScreen")
+                page3.wait_for_selector("#gate:not([hidden])")
+                assert not page3.evaluate("() => document.getElementById('jsonVolumeDialog').open")
+                page3.evaluate("() => window.__releaseSplit && window.__releaseSplit()")
+                page3.wait_for_timeout(200)
+                assert not page3.evaluate("() => document.getElementById('jsonVolumeDialog').open"), "R5-RW1 Path A reopened dialog after lock!"
+                assert page3.locator("#jsonVolumeList .volumeRow").count() == 0
+
+                # Relogin -> Path B delayed directory picker + close & lock -> 0 writer ops
+                page3.evaluate("() => { if (window.__origFileText) File.prototype.text = window.__origFileText; }")
+                page3.fill("#token", key)
+                page3.click("#enter")
+                wait_until(page3, lambda: not page3.locator("#desk").is_hidden())
+                page3.evaluate("""() => {
+                    window.__folderOps = [];
+                    window.__pickerHit = false;
+                    window.__releasePicker = null;
+                    window.showDirectoryPicker = () => new Promise(resolve => {
+                        window.__pickerHit = true;
+                        window.__releasePicker = () => resolve({
+                            async getDirectoryHandle(name) {
+                                window.__folderOps.push('dir:' + name);
+                                return {
+                                    async getFileHandle(fname) {
+                                        window.__folderOps.push('file:' + fname);
+                                        return {
+                                            async getFile() { return { size: 0 }; },
+                                            async createWritable() {
+                                                window.__folderOps.push('createWritable:' + fname);
+                                                return {
+                                                    async write() { window.__folderOps.push('write:' + fname); },
+                                                    async close() { window.__folderOps.push('close:' + fname); },
+                                                    async abort() { window.__folderOps.push('abort:' + fname); }
+                                                };
+                                            }
+                                        };
+                                    }
+                                };
+                            }
+                        });
+                    });
+                }""")
+                page3.set_input_files("#splitUpload", str(split_sample_b))
+                page3.wait_for_selector("#jsonVolumeDialog[open]")
+                page3.click("#saveAllVolumesFolder")
+                wait_until(page3, lambda: page3.evaluate("() => !!window.__pickerHit"))
+                page3.click("#closeJsonVolumes")
+                page3.click("#lockScreen")
+                page3.wait_for_selector("#gate:not([hidden])")
+                page3.evaluate("() => window.__releasePicker && window.__releasePicker()")
+                page3.wait_for_timeout(200)
+                assert page3.evaluate("() => window.__folderOps.length === 0"), f"R5-RW1 Path B wrote after close/lock: {page3.evaluate('() => window.__folderOps')}"
+                report["checks"]["r5_rw1_volume_lock_and_folder_abort"] = True
+
+                # R5-Rework #2 & #3 on clean page3 after relogin
+                page3.fill("#token", key)
+                page3.click("#enter")
+                wait_until(page3, lambda: not page3.locator("#desk").is_hidden())
+                page3.click('button[data-view="relay"]')
+                wait_until(page3, lambda: len(page3.locator("#openingPack").input_value()) > 0)
+
+                # R5-Rework #2: Commit batch A preserves unparsed batch B in #captureInput
+                batch_a = json.dumps([{"key": "demo-batch-a", "content": "原始草稿甲"}], ensure_ascii=False)
+                batch_b = json.dumps([{"key": "demo-batch-b", "content": "下一批丙"}], ensure_ascii=False)
+                page3.fill("#captureInput", batch_a)
+                page3.click("#parseCapture")
+                wait_until(page3, lambda: page3.locator("#captureList article.captureCard").count() == 1)
+                page3.locator("#captureList article.captureCard button[title='调整']").click()
+                page3.locator("#captureList article.captureCard .draft textarea").fill("已校对乙")
+                page3.locator("#captureList article.captureCard .draft button.primary").click()
+                wait_until(page3, lambda: "已校对乙" in (page3.locator("#captureList").text_content() or ""))
+                page3.fill("#captureInput", batch_b)
+                wait_until(page3, lambda: not page3.locator("#captureSourceNotice").is_hidden())
+                assert "仅提交下方" in (page3.locator("#captureSourceNotice").text_content() or "")
+                page3.click("#commitCapture")
+                wait_until(page3, lambda: page3.locator("#captureList article.captureCard").count() == 0)
+                assert page3.locator("#captureInput").input_value() == batch_b, "R5-RW2 cleared next unparsed batch!"
+                snap_rw2 = local.local_snapshot("private/r5_empty_dest.sqlite3")
+                keys_rw2 = {m["key"]: m["content"] for m in snap_rw2["memories"] if m["key"] in ("demo-batch-a", "demo-batch-b")}
+                assert keys_rw2 == {"demo-batch-a": "已校对乙"}, f"R5-RW2 unexpected DB state: {keys_rw2}"
+                report["checks"]["r5_rw2_capture_preserve_next_batch"] = True
+
+                # R5-Rework #3: Conflict lookup failure never labels stale A as latest, retry fetches real B
+                page3.fill("#captureInput", json.dumps([{"key": "demo-batch-a", "content": "本地冲突版 C"}], ensure_ascii=False))
+                page3.click("#parseCapture")
+                wait_until(page3, lambda: "本地冲突版 C" in (page3.locator("#captureList").text_content() or ""))
+                req_b = urllib.request.Request(
+                    f"{empty_url}/api/memories",
+                    data=json.dumps({"key": "demo-batch-a", "content": "远端更新版 B"}, ensure_ascii=False).encode("utf-8"),
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", "Origin": empty_url},
+                    method="POST",
+                )
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(req_b, timeout=10) as resp_b:
+                    assert resp_b.status == 200
+                fail_lookup_once = {"fail": True}
+                def intercept_lookup(route):
+                    if fail_lookup_once["fail"]:
+                        fail_lookup_once["fail"] = False
+                        route.fulfill(status=503, body="unavailable")
+                    else:
+                        route.continue_()
+                page3.route("**/api/lookup", intercept_lookup)
+                page3.click("#commitCapture")
+                wait_until(page3, lambda: "暂时无法取得最新内容" in (page3.locator("#captureList").text_content() or ""))
+                c_text = page3.locator("#captureList").text_content() or ""
+                assert "本地冲突版 C" in c_text and "记忆库当前最新内容" not in c_text and "已校对乙" not in c_text, c_text
+                page3.locator("#captureList button[title='重试获取最新内容']").click()
+                wait_until(page3, lambda: "远端更新版 B" in (page3.locator("#captureList").text_content() or ""))
+                assert "记忆库当前最新内容" in (page3.locator("#captureList").text_content() or "")
+                page3.unroute("**/api/lookup", intercept_lookup)
+                page3.click("#recheckCapture")
+                wait_until(page3, lambda: not page3.locator("#captureList input[type='checkbox']").is_disabled())
+                page3.locator("#captureList input[type='checkbox']").check()
+                page3.click("#commitCapture")
+                wait_until(page3, lambda: page3.locator("#captureList article.captureCard").count() == 0)
+                snap_rw3 = local.local_snapshot("private/r5_empty_dest.sqlite3")
+                assert next(m["content"] for m in snap_rw3["memories"] if m["key"] == "demo-batch-a") == "本地冲突版 C"
+                report["checks"]["r5_rw3_conflict_lookup_fail_retry"] = True
+
+                page3.close()
+            finally:
+                empty_srv.shutdown()
+                empty_srv.server_close()
+                empty_thread.join(3)
+
+            # 22) Round 6 #1: System light color scheme auto-detect + theme-color meta sync + privacy light theme
+            ctx_light = browser.new_context(viewport={"width": 1280, "height": 800}, color_scheme="light")
+            try:
+                pl = ctx_light.new_page()
+                pl.goto(url, wait_until="networkidle")
+                init_theme = pl.evaluate("""() => ({
+                    theme: document.documentElement.dataset.theme,
+                    themeColor: document.getElementById('themeColorMeta')?.getAttribute('content'),
+                    colorScheme: document.getElementById('colorSchemeMeta')?.getAttribute('content')
+                })""")
+                assert init_theme == {"theme": "light", "themeColor": "#f1f8f6", "colorScheme": "light"}, init_theme
+                pl.click("#theme")
+                toggled_theme = pl.evaluate("""() => ({
+                    theme: document.documentElement.dataset.theme,
+                    themeColor: document.getElementById('themeColorMeta')?.getAttribute('content'),
+                    colorScheme: document.getElementById('colorSchemeMeta')?.getAttribute('content')
+                })""")
+                assert toggled_theme == {"theme": "dark", "themeColor": "#0c1216", "colorScheme": "dark"}, toggled_theme
+                pl.goto(f"{url}/privacy", wait_until="networkidle")
+                priv_bg = pl.evaluate("() => getComputedStyle(document.documentElement).backgroundColor")
+                assert priv_bg == "rgb(241, 248, 246)", f"privacy light bg mismatch: {priv_bg}"
+                report["checks"]["r6_1_system_light_theme_and_meta"] = True
+            finally:
+                ctx_light.close()
+
+            # 23) Round 6 #2-#5: Mobile sleek tag pill + pinned bar + sort/jump + history diff + markdown + batch + OAuth panel
+            page4 = context.new_page()
+            try:
+                page4.goto(url, wait_until="networkidle")
+                page4.fill("#token", key)
+                page4.click("#enter")
+                page4.wait_for_selector("#records article.entry")
+                wait_until(page4, lambda: (page4.locator("#total").text_content() or "").endswith(" 条"))
+                base_total = int((page4.locator("#total").text_content() or "0 条").split()[0])
+                expected_pages = (base_total + 29) // 30
+
+                # Verify mobile tag >=44px tap box with compact ::before pill + pinned ::before vertical bar
+                page4.set_viewport_size({"width": 390, "height": 844})
+                page4.wait_for_timeout(140)
+                mobile_polish = page4.evaluate("""() => {
+                    const card = document.querySelector('#records article.entry.pinned');
+                    const tag = card?.querySelector('button.tag');
+                    const tr = tag ? tag.getBoundingClientRect() : null;
+                    const beforeTag = tag ? getComputedStyle(tag, '::before') : null;
+                    const beforePin = card ? getComputedStyle(card, '::before') : null;
+                    const asideRect = document.querySelector('.desk > aside')?.getBoundingClientRect();
+                    const headRect = document.querySelector('.viewHeader')?.getBoundingClientRect();
+                    const filters = document.getElementById('filters');
+                    return {
+                        tagH: tr ? Math.round(tr.height) : 0,
+                        tagW: tr ? Math.round(tr.width) : 0,
+                        tagBorderWidth: tag ? getComputedStyle(tag).borderTopWidth : '',
+                        pillTop: beforeTag ? beforeTag.top : '',
+                        pillBottom: beforeTag ? beforeTag.bottom : '',
+                        pinWidth: beforePin ? beforePin.width : '',
+                        pinTop: beforePin ? beforePin.top : '',
+                        asideNoOverlap: !!(asideRect && headRect && asideRect.bottom <= headRect.top + 1),
+                        filterFade: filters?.classList.contains('fadeRight') || false,
+                        overflow: document.documentElement.scrollWidth - window.innerWidth
+                    };
+                }""")
+                assert mobile_polish["tagH"] >= 44 and mobile_polish["tagW"] >= 44, mobile_polish
+                assert mobile_polish["tagBorderWidth"] == "0px", mobile_polish
+                assert mobile_polish["asideNoOverlap"], mobile_polish
+                assert mobile_polish["pillTop"] == "8px" and mobile_polish["pillBottom"] == "8px", mobile_polish
+                assert mobile_polish["pinWidth"] == "3px" and mobile_polish["pinTop"] == "14px", mobile_polish
+                assert mobile_polish["overflow"] <= 1, mobile_polish
+                report["checks"]["r6_2_mobile_tag_touch_and_pinned_bar"] = mobile_polish
+
+                # Desktop 1280 dark: sort, page jump, editor tag suggestions, shortcut '?'
+                page4.set_viewport_size({"width": 1280, "height": 800})
+                page4.wait_for_timeout(120)
+                first_default = page4.locator("#records article.entry h3").first.text_content() or ""
+                page4.select_option("#sortOrder", "created_asc")
+                wait_until(page4, lambda: (page4.locator("#records article.entry h3").first.text_content() or "") != first_default)
+                page4.select_option("#sortOrder", "updated_desc")
+                wait_until(page4, lambda: (page4.locator("#records article.entry h3").first.text_content() or "") == first_default)
+
+                assert page4.locator("#pageJumpForm").is_visible()
+                page4.fill("#pageJumpInput", "15")
+                page4.click("#pageJumpBtn")
+                wait_until(page4, lambda: f"第 15 / {expected_pages} 页" in (page4.locator("#pageInfo").text_content() or ""))
+                page4.fill("#pageJumpInput", "1")
+                page4.click("#pageJumpBtn")
+                wait_until(page4, lambda: f"第 1 / {expected_pages} 页" in (page4.locator("#pageInfo").text_content() or ""))
+
+                # Keyboard '?' opens and closes shortcut dialog
+                page4.locator("#viewTitle").click()
+                page4.keyboard.press("?")
+                wait_until(page4, lambda: page4.evaluate("() => document.getElementById('shortcutDialog').open"))
+                page4.click("#doneShortcuts")
+                wait_until(page4, lambda: not page4.evaluate("() => document.getElementById('shortcutDialog').open"))
+
+                # Editor tag suggestions + create Markdown note + update to create revision for diff
+                page4.click("#create")
+                wait_until(page4, lambda: page4.locator("#tagSuggestions button.tagSug").count() >= 3)
+                page4.locator("#tagSuggestions button.tagSug").first.click()
+                assert (page4.locator("#tags").input_value() or "").strip() != ""
+                page4.fill("#title", "R6 排版与差异样例")
+                page4.fill("#body", "# 复习要点\n- 第一版 **核心重点** 与 `code-v1`\n> 原始引用说明")
+                page4.click("#save")
+                wait_until(page4, lambda: page4.locator("#total").text_content() == f"{base_total + 1} 条")
+
+                # Find newly created card (it is unpinned, so search for it) and edit to create a history revision
+                page4.fill("#query", "R6 排版与差异样例")
+                page4.locator("#search").dispatch_event("submit")
+                wait_until(page4, lambda: page4.locator("#records article.entry", has_text="R6 排版与差异样例").count() >= 1)
+                r6_card = page4.locator("#records article.entry", has_text="R6 排版与差异样例").first
+                r6_card.locator("button", has_text="编辑").click()
+                wait_until(page4, lambda: page4.evaluate("() => document.getElementById('editor').open"))
+                page4.fill("#body", "# 复习要点\n- 第二版 **核心重点** 与 `code-v2`\n> 更新后引用说明\n```js\nconsole.log('recall');\n```")
+                page4.click("#save")
+                wait_until(page4, lambda: "code-v2" in (page4.locator("#records article.entry", has_text="R6 排版与差异样例").first.text_content() or ""))
+
+                # Open history -> verify diff box with <del>/<ins> and screenshot
+                r6_card = page4.locator("#records article.entry", has_text="R6 排版与差异样例").first
+                r6_card.locator("button", has_text="历史").click()
+                wait_until(page4, lambda: page4.locator("#versions .diffBox").count() >= 1)
+                assert page4.locator("#versions .diffBox del").count() >= 1 and page4.locator("#versions .diffBox ins").count() >= 1
+                if shot_root:
+                    page4.screenshot(path=str(shot_root / "r6_history_diff.png"), full_page=False)
+                page4.click("#closeHistory")
+
+                # Toggle Markdown reading mode + search highlight inside Markdown
+                page4.fill("#query", "核心重点")
+                page4.locator("#search").dispatch_event("submit")
+                wait_until(page4, lambda: page4.locator("#records article.entry", has_text="R6 排版与差异样例").count() >= 1)
+                page4.click("#markdownToggle")
+                wait_until(page4, lambda: page4.locator("#records .mdBody").count() >= 1)
+                md_card = page4.locator("#records article.entry", has_text="R6 排版与差异样例").first
+                if md_card.locator("button.expand").is_visible():
+                    md_card.locator("button.expand").click()
+                assert md_card.locator(".mdH1").count() >= 1
+                assert md_card.locator("strong mark.hl").count() >= 1
+                assert md_card.locator(".mdCode").count() >= 1
+                if shot_root:
+                    page4.screenshot(path=str(shot_root / "r6_markdown_dark.png"), full_page=False)
+                page4.click("#markdownToggle")
+                report["checks"]["r6_3_history_diff_and_markdown_view"] = True
+
+                # Batch multi-select: select newly created card (while filtered to it) -> add tag -> archive
+                page4.click("#batchToggle")
+                wait_until(page4, lambda: page4.locator("#batchBar").is_visible())
+                target_box = page4.locator("#records article.entry", has_text="R6 排版与差异样例").first.locator("input[type='checkbox']")
+                target_box.check()
+                wait_until(page4, lambda: page4.locator("#batchCount").text_content() == "已选 1 条")
+                page4.click("#batchTag")
+                wait_until(page4, lambda: page4.evaluate("() => document.getElementById('batchTagDialog').open"))
+                page4.fill("#batchTagInput", "批量验签")
+                page4.click("#confirmBatchTag")
+                wait_until(page4, lambda: "批量验签" in (page4.locator("#records article.entry", has_text="R6 排版与差异样例").first.text_content() or ""))
+                page4.once("dialog", lambda d: d.accept())
+                page4.locator("#records article.entry", has_text="R6 排版与差异样例").first.locator("input[type='checkbox']").check()
+                page4.click("#batchArchive")
+                wait_until(page4, lambda: page4.locator("#records article.entry", has_text="R6 排版与差异样例").count() == 0)
+                page4.click("#batchExit")
+                page4.click("#clear")
+                wait_until(page4, lambda: page4.locator("#total").text_content() == f"{base_total} 条")
+                report["checks"]["r6_4_sort_jump_tags_batch_and_shortcuts"] = True
+
+                # Transfer view OAuth panel status (local offline mode)
+                page4.click("nav.rail button[data-view='transfer']")
+                wait_until(page4, lambda: "本机离线服务" in (page4.locator("#oauthStatus").text_content() or ""))
+                wait_until(page4, lambda: "正在核对" not in (page4.locator("#packSummary").text_content() or ""))
+                assert page4.locator("#revokeOAuth").is_disabled()
+                assert page4.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 1
+                if shot_root:
+                    page4.locator("#oauthPanel").scroll_into_view_if_needed()
+                    page4.wait_for_timeout(120)
+                    page4.screenshot(path=str(shot_root / "r6_transfer_oauth.png"), full_page=False)
+                report["checks"]["r6_5_oauth_panel_local_status"] = True
+            finally:
+                page4.close()
 
             ctx_rm.close()
             browser.close()
