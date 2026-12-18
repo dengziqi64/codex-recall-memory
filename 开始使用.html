@@ -215,7 +215,7 @@ nav a,button,.btn,.small,.link,summary,.check{min-height:44px}
 </div>
 <div class="between"><h2>选择你的起点</h2><span class="dim">随时切换，按需配置</span></div>
 <div class="grid">
-<article class="card"><span class="tile gold"><svg class="icon" aria-hidden="true"><use href="#i-swap"/></svg></span><h3>10 秒换号</h3><p>免费号也能用。粘贴自定义指令，上传脱敏档案，再补上最新进度。</p><button class="link" data-open="handoff">查看换号步骤 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></article>
+<article class="card"><span class="tile gold"><svg class="icon" aria-hidden="true"><use href="#i-swap"/></svg></span><h3>换号继续</h3><p>已连接拾忆就直接核对进度。没有连接时，可手动带入审阅过的开场包。</p><button class="link" data-open="handoff">查看换号步骤 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></article>
 <article class="card"><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg></span><h3>电脑本机体验</h3><p>只需 Python 3.10 或更新版本。用 SQLite 实测检索、编辑和备份，资料留在电脑上。</p><button class="link" data-open="offline">查看启动命令 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></article>
 <article class="card"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg></span><h3>跨设备共用</h3><p>部署自己的 Worker 和 D1。换号后重新连接同一个库，手机浏览器也能读写。</p><a class="link" href="#deploy">三步部署云端 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></article>
 </div>
@@ -244,7 +244,8 @@ nav a,button,.btn,.small,.link,summary,.check{min-height:44px}
 <details open><summary>手机和网页能自动记住哪些内容？</summary>
 <p><b>手机浏览器（Android / iOS）</b>　用手机浏览器打开自己的 HTTPS 根地址。如果浏览器支持，可通过菜单中的「安装应用」或「添加到主屏幕」创建图标。打开后仍需联网并输入密钥。手机端 ChatGPT App 可通过下方的「接力」流程带入资料。自定义 MCP 连接限网页端。</p>
 <p><b>chatgpt.com</b>　符合条件的工作区可授权 MCP 插件。选择工具并配合接入指令，模型可在开场取回画像、置顶、近期和相关记忆，随后按需检索和写入。平台可能请求确认，也可能没有调用工具。</p>
-<p><b>换账号时</b>　在控制台点「一键换号」，检查明文 Markdown 后发给自己的新对话并说「换号了」。换号包包含画像与全部活跃记忆，旧账号授权仍需单独核对。归档、历史、附件和加密原文请用「完整加密备份」另存，在「本地恢复」中核验。拾忆只能恢复已经保存的资料。</p>
+<p><b>已连接拾忆时</b>　换号后发「换号了，请只读核对画像、置顶和全部活跃记忆」。想检查进度就发「只读检查拾忆里的【主题】和更新时间」。要保存时发「把【结论和下一步】更新到拾忆，同一主题有变化才写，写完回读确认」。</p>
+<p><b>手动带入背景时</b>　粘贴资料不会自动写回云端。　在控制台点「一键换号」，检查明文 Markdown 后发给自己的新对话并说「换号了」。换号包包含画像与全部活跃记忆，旧账号授权仍需单独核对。归档、历史、附件和加密原文请用「完整加密备份」另存，在「本地恢复」中核验。拾忆只能恢复已经保存的资料。</p>
 </details>
 <details id="relayGuide"><summary>免费号、手机和新账号怎样完成一次接力？</summary>
 <ol>
